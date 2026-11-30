@@ -327,6 +327,22 @@ static void test_window_of_16() {
     CHECK(a.ch.unacked(LO, silent.port, 0) == WINDOW_SIZE);
 }
 
+// one lost packet at the front must stop the sender: the receiver cannot buffer past seq 16
+static void test_window_does_not_pass_the_oldest_unacked() {
+    Raw silent;
+    Node a(1001);
+    for (uint32_t i = 0; i < 40; i++) a.ch.send_reliable(LO, silent.port, 0, T_CHAT, num(i));
+    // everything but seq 1 is ACKed
+    for (uint32_t s = 2; s <= WINDOW_SIZE; s++) silent.send(a.port, MSG_ACK, 0, false, 99, 0, num(s));
+    CHECK(wait_until([&] { return a.ch.unacked(LO, silent.port, 0) == 1; }, 150));
+    pause_ms(30);
+    CHECK(a.ch.queued(LO, silent.port, 0) == 40 - WINDOW_SIZE);   // seq 17 and up still wait
+
+    silent.send(a.port, MSG_ACK, 0, false, 99, 0, num(1));        // the gap closes
+    CHECK(wait_until([&] { return a.ch.queued(LO, silent.port, 0) == 40 - 2 * WINDOW_SIZE; }, 500));
+    CHECK(a.ch.unacked(LO, silent.port, 0) == WINDOW_SIZE);
+}
+
 static void test_retransmit_then_unreachable() {
     Raw silent;
     Node a(1001);
@@ -412,6 +428,7 @@ int main() {
     test_join_again_after_resend_window_is_a_real_rejoin();
     test_join_resets_sender();
     test_window_of_16();
+    test_window_does_not_pass_the_oldest_unacked();
     test_retransmit_then_unreachable();
     test_payload_too_big();
     test_ordered_delivery_under_loss();

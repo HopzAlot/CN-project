@@ -84,7 +84,12 @@ bool ReliableChannel::send_unreliable(const std::string& ip, int port, uint8_t s
 // Moves queued messages into flight while the window has room. Assigning the seq here,
 // not when queued, keeps seq numbers gap-free and in send order.
 void ReliableChannel::fill_window(const Endpoint& to, uint8_t stream, TxState& tx) {
-    while (!tx.queue.empty() && tx.in_flight.size() < WINDOW_SIZE) {
+    while (!tx.queue.empty()) {
+        // the window is a range of seq numbers starting at the oldest unacked one, not a count:
+        // the receiver cannot buffer anything WINDOW_SIZE or more past a missing packet
+        uint32_t oldest = tx.in_flight.empty() ? tx.next_seq : tx.in_flight.begin()->first;
+        if (tx.next_seq - oldest >= WINDOW_SIZE) break;
+
         Queued q = std::move(tx.queue.front());
         tx.queue.pop_front();
 
