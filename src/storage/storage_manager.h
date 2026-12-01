@@ -32,6 +32,10 @@ public:
     // `id` joined. Add it to the peer list and return the copies THIS peer has to send to it.
     std::vector<CopyAction> on_peer_joined(uint32_t id);
 
+    // After a restart: list the chunks saved on disk and record this peer as their holder.
+    // Returns how many were found. Call before sending HAVE_MAP.
+    size_t load_from_disk();
+
     // --- files and chunks ---
 
     // FILE_ANNOUNCE received (or made by this peer). Needed to size HAVE_MAP bitmaps.

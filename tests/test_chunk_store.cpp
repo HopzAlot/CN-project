@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <fstream>
 
 #include "check.h"
 #include "common/constants.h"
@@ -24,6 +25,20 @@ int main() {
 
     std::vector<uint8_t> none;
     CHECK(!again.load(7, 4, none));
+
+    // list: everything saved shows up sorted, stray files and folders are ignored
+    CHECK(again.save(7, 10, data));
+    CHECK(again.save(2, 0, data));
+    {
+        std::ofstream(std::string("test_store_tmp/7/notes.txt")) << "x";
+        std::filesystem::create_directories("test_store_tmp/abc");
+        std::ofstream(std::string("test_store_tmp/abc/1.chk")) << "x";
+    }
+    std::vector<std::pair<uint32_t, uint32_t>> all = again.list();
+    CHECK(all.size() == 3);
+    CHECK(all.size() == 3 && all[0] == std::make_pair(2u, 0u) && all[1] == std::make_pair(7u, 3u) &&
+          all[2] == std::make_pair(7u, 10u));
+    CHECK(ChunkStore("test_store_no_such_dir").list().empty());
 
     std::filesystem::remove_all("test_store_tmp");
     return test_result("chunk_store");

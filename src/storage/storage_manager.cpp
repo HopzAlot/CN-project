@@ -37,6 +37,12 @@ std::vector<CopyAction> StorageManager::on_peer_joined(uint32_t id) {
     return mine(plan_join_sync(map_, peers_, id));
 }
 
+size_t StorageManager::load_from_disk() {
+    std::vector<std::pair<uint32_t, uint32_t>> found = store_.list();
+    for (const auto& c : found) map_.add_holder(c.first, c.second, self_);
+    return found.size();
+}
+
 void StorageManager::on_file_announce(const FileAnnounceMsg& m) {
     std::lock_guard<std::mutex> lock(mtx_);
     chunk_count_[m.file_id] = m.chunk_count;
