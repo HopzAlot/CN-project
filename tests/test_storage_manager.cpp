@@ -140,6 +140,19 @@ int main() {
     CHECK(net.peers[1]->under_replicated_chunks().size() == 8);  // one live peer, REPLICATION is 2
     CHECK(net.peers[1]->lost_chunks().empty());                  // every kill left at least one copy
 
+    // restart: a new manager on the same folder learns what the old one held
+    {
+        std::vector<uint32_t> held;
+        for (uint32_t i = 0; i < 8; i++) if (net.stores[1]->has(7, i)) held.push_back(i);
+        CHECK(!held.empty());
+        StorageManager again(1, *net.stores[1]);
+        CHECK(again.load_from_disk() == held.size());
+        for (uint32_t i : held) {
+            std::vector<uint32_t> h = again.holders(7, i);
+            CHECK(h.size() == 1 && h[0] == 1);
+        }
+    }
+
     std::filesystem::remove_all("test_sm_tmp");
     return test_result("test_storage_manager");
 }
