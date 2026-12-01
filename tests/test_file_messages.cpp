@@ -82,6 +82,43 @@ static void test_file_announce_limits() {
     CHECK(!decode_file_announce(w.buf.data(), w.buf.size(), b));
 }
 
+static void test_file_name_safety() {
+    CHECK(is_safe_file_name("notes.pdf"));
+    CHECK(is_safe_file_name("my file (1).tar.gz"));
+    CHECK(is_safe_file_name(".bashrc"));
+    CHECK(is_safe_file_name("a..b"));
+    CHECK(is_safe_file_name("..."));
+
+    std::vector<std::string> bad = {"", ".", "..", "../../.bashrc", "/etc/x", "..\\..\\evil.exe", "dir/f",
+                                    "dir\\f", "C:x", "C:\\x", "f:stream", "tab\there", "nl\n",
+                                    std::string("nul\0x", 5), "del\x7f"};
+    for (const std::string& n : bad) {
+        CHECK(!is_safe_file_name(n));
+        FileAnnounceMsg a = make_announce(100);
+        a.name = n;
+        std::vector<uint8_t> out;
+        CHECK(!encode_file_announce(a, out) && out.empty());
+    }
+
+    // a peer that skips the check on its side is stopped on ours
+    FileAnnounceMsg a = make_announce(100);
+    std::vector<uint8_t> p;
+    CHECK(encode_file_announce(a, p));
+    for (const char* evil : {"../../.bashrc", "/etc/x"}) {
+        std::string n = evil;
+        std::vector<uint8_t> q;
+        ByteWriter w;
+        w.put_u32(a.file_id);
+        w.put_str(n);
+        w.put_u64(a.size);
+        w.put_u32(a.chunk_count);
+        w.put_u32(a.file_crc);
+        q.assign(w.buf.begin(), w.buf.end());
+        FileAnnounceMsg m;
+        CHECK(!decode_file_announce(q.data(), q.size(), m));
+    }
+}
+
 static void test_chunk_ref() {
     ChunkRefMsg a;
     a.file_id = 9;
@@ -159,6 +196,7 @@ int main() {
     test_chunks_for_size();
     test_file_announce();
     test_file_announce_limits();
+    test_file_name_safety();
     test_chunk_ref();
     test_chunk_data();
     test_chunk_data_rejects();

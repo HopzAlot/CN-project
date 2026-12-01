@@ -7,8 +7,18 @@ uint32_t chunks_for_size(uint64_t size) {
     return (uint32_t)((size + CHUNK_SIZE - 1) / CHUNK_SIZE);
 }
 
+bool is_safe_file_name(const std::string& name) {
+    if (name.empty() || name.size() > FILE_NAME_MAX) return false;
+    if (name == "." || name == "..") return false;
+    for (char c : name) {
+        unsigned char u = (unsigned char)c;
+        if (u < 0x20 || u == 0x7F || c == '/' || c == '\\' || c == ':') return false;
+    }
+    return true;
+}
+
 static bool valid_announce(const FileAnnounceMsg& m) {
-    if (m.name.empty() || m.name.size() > FILE_NAME_MAX) return false;
+    if (!is_safe_file_name(m.name)) return false;
     if (m.size > (uint64_t)FILE_CHUNKS_MAX * CHUNK_SIZE) return false;
     return m.chunk_count == chunks_for_size(m.size);
 }

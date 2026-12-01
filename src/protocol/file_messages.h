@@ -49,4 +49,8 @@ bool decode_chunk_data(const uint8_t* p, size_t len, ChunkDataMsg& m);
 // Number of chunks a file of this size has.
 uint32_t chunks_for_size(uint64_t size);
 
+// A name is safe to use as a file name on any peer: a plain name, no path part.
+// Not empty, at most FILE_NAME_MAX bytes, no / \ : or control characters, not "." or "..".
+bool is_safe_file_name(const std::string& name);
+
 #endif
