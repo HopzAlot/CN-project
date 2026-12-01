@@ -79,6 +79,24 @@ int main() {
     f.size = 8 * CHUNK_SIZE;
     net.announce(f);
 
+    // list_files returns what was announced, sorted by file_id
+    CHECK(net.peers[2]->list_files().size() == 1);
+    {
+        FileAnnounceMsg g;
+        g.file_id = 3;
+        g.name = "a.txt";
+        g.size = 5;
+        g.chunk_count = 1;
+        g.file_crc = 0xABCD;
+        net.peers[2]->on_file_announce(g);
+        std::vector<FileAnnounceMsg> l = net.peers[2]->list_files();
+        CHECK(l.size() == 2);
+        CHECK(l.size() == 2 && l[0].file_id == 3 && l[0].name == "a.txt" && l[0].size == 5 &&
+              l[0].chunk_count == 1 && l[0].file_crc == 0xABCDu);
+        CHECK(l.size() == 2 && l[1].file_id == 7 && l[1].name == "x.bin" && l[1].chunk_count == 8);
+    }
+    CHECK(net.peers[3]->list_files().size() == 1);              // announce was not sent to peer 3
+
     // peer 1 uploads: place, then send every chunk to its holders
     std::vector<std::vector<uint32_t>> holders;
     CHECK(net.peers[1]->place_file(7, holders));
