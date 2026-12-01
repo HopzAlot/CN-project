@@ -34,8 +34,7 @@ void ChunkMap::remove_peer(uint32_t peer_id) {
     for (auto it = map_.begin(); it != map_.end();) {
         std::vector<uint32_t>& v = it->second;
         v.erase(std::remove(v.begin(), v.end(), peer_id), v.end());
-        if (v.empty()) it = map_.erase(it);
-        else ++it;
+        ++it;       // keep the entry even if empty, so a chunk with no holder left is still known (lost)
     }
 }
 

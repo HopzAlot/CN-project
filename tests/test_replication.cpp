@@ -64,6 +64,20 @@ int main() {
     RereplicationPlan p3 = plan_rereplication(m2, std::vector<uint32_t>{1, 2});
     CHECK(p3.copies.empty() && p3.lost.size() == 1);
 
+    // lost chunk after remove_peer: both holders die, the chunk must still be reported lost
+    ChunkMap m4;
+    m4.add_holder(1, 0, 5);
+    m4.add_holder(1, 0, 6);
+    m4.add_holder(1, 1, 5);
+    m4.add_holder(1, 1, 1);
+    m4.remove_peer(5);
+    m4.remove_peer(6);
+    CHECK(m4.all_chunks().size() == 2);
+    RereplicationPlan p6 = plan_rereplication(m4, std::vector<uint32_t>{1, 2});
+    CHECK(p6.lost.size() == 1 && p6.lost[0].second == 0);
+    CHECK(p6.copies.size() == 1 && has_copy(p6.copies, 1, 1, 1, 2));
+    CHECK(under_replicated(m4, std::vector<uint32_t>{1, 2}).size() == 2);
+
     // one survivor, one other live peer: copy goes survivor -> other
     ChunkMap m3;
     m3.add_holder(1, 0, 1);
