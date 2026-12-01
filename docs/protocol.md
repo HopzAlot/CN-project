@@ -88,7 +88,7 @@ CHUNK_STORE and CHUNK_DATA are the same layout, only the meaning differs: CHUNK_
 - A reliable packet is resent every RTO (200 ms) until its ACK arrives, at most 10 times, then the peer is treated as unreachable.
 - The receiver ACKs every reliable packet, including duplicates (the earlier ACK may have been lost).
 - Per (sender, stream) the receiver delivers in seq order, buffers early packets, drops duplicates.
-- Sender keeps at most 16 unacked packets per (receiver, stream).
+- Sender keeps at most 16 unacked packets per (receiver, stream), and only seq in `[oldest unacked, oldest unacked + WINDOW_SIZE)`. A count alone is not enough: with one packet missing, the receiver cannot buffer anything 16 or more past it.
 - ACKs are per packet (selective): ACK n means "I have exactly packet n", not "everything up to n". An early packet is ACKed and buffered, the sender resends only what stays unacked.
 - Unreliable packets (flag 0: DISCOVER, HEARTBEAT, ACK) use seq 0 and take no part in ordering, duplicate checks or ACKs. Otherwise one lost heartbeat would leave a gap that blocks every later chat message.
 - The receiver decides by the RELIABLE flag. A reliable packet with seq 0 is invalid and dropped.
