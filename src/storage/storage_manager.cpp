@@ -45,15 +45,22 @@ size_t StorageManager::load_from_disk() {
 
 void StorageManager::on_file_announce(const FileAnnounceMsg& m) {
     std::lock_guard<std::mutex> lock(mtx_);
-    chunk_count_[m.file_id] = m.chunk_count;
+    files_[m.file_id] = m;
+}
+
+std::vector<FileAnnounceMsg> StorageManager::list_files() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    std::vector<FileAnnounceMsg> out;
+    for (const auto& kv : files_) out.push_back(kv.second);     // std::map is sorted by file_id
+    return out;
 }
 
 bool StorageManager::place_file(uint32_t file_id, std::vector<std::vector<uint32_t>>& holders) {
     std::lock_guard<std::mutex> lock(mtx_);
-    auto it = chunk_count_.find(file_id);
-    if (it == chunk_count_.end()) return false;
+    auto it = files_.find(file_id);
+    if (it == files_.end()) return false;
     std::vector<std::vector<uint32_t>> result;
-    for (uint32_t i = 0; i < it->second; i++) {
+    for (uint32_t i = 0; i < it->second.chunk_count; i++) {
         std::vector<uint32_t> h;
         if (!choose_holders(file_id, i, peers_, h)) return false;
         result.push_back(h);
@@ -80,20 +87,20 @@ void StorageManager::on_have(uint32_t peer_id, uint32_t file_id, uint32_t index)
 
 bool StorageManager::make_have_map(uint32_t file_id, HaveMapMsg& out) const {
     std::lock_guard<std::mutex> lock(mtx_);
-    auto it = chunk_count_.find(file_id);
-    if (it == chunk_count_.end()) return false;
+    auto it = files_.find(file_id);
+    if (it == files_.end()) return false;
     out.file_id = file_id;
     out.peer_id = self_;
-    out.bitmap = map_.make_bitmap(file_id, self_, it->second);
+    out.bitmap = map_.make_bitmap(file_id, self_, it->second.chunk_count);
     return true;
 }
 
 bool StorageManager::on_have_map(const HaveMapMsg& m) {
     std::lock_guard<std::mutex> lock(mtx_);
-    auto it = chunk_count_.find(m.file_id);
-    if (it == chunk_count_.end()) return false;
-    if (m.bitmap.size() != have_map_bitmap_bytes(it->second)) return false;
-    map_.apply_bitmap(m.file_id, m.peer_id, it->second, m.bitmap);
+    auto it = files_.find(m.file_id);
+    if (it == files_.end()) return false;
+    if (m.bitmap.size() != have_map_bitmap_bytes(it->second.chunk_count)) return false;
+    map_.apply_bitmap(m.file_id, m.peer_id, it->second.chunk_count, m.bitmap);
     return true;
 }
 

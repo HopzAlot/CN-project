@@ -41,6 +41,10 @@ public:
     // FILE_ANNOUNCE received (or made by this peer). Needed to size HAVE_MAP bitmaps.
     void on_file_announce(const FileAnnounceMsg& m);
 
+    // Every file this peer knows, sorted by file_id, with name, size, chunk_count and crc. Membership
+    // sends these as FILE_ANNOUNCE to a peer that has just joined (after WELCOME).
+    std::vector<FileAnnounceMsg> list_files() const;
+
     // First placement of a new file: holders[i] are the peers that get chunk i (choose_holders).
     // The map is updated, so the caller only has to send the chunks. False if too few peers.
     bool place_file(uint32_t file_id, std::vector<std::vector<uint32_t>>& holders);
@@ -73,7 +77,7 @@ private:
     ChunkMap map_;
     mutable std::mutex mtx_;
     std::vector<uint32_t> peers_;                    // sorted, live, self included
-    std::map<uint32_t, uint32_t> chunk_count_;       // file_id -> chunk_count
+    std::map<uint32_t, FileAnnounceMsg> files_;      // file_id -> the FILE_ANNOUNCE it came with
 };
 
 #endif
