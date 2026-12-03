@@ -1,6 +1,6 @@
 # Plan
 
-Start: 17 Nov 2026 (Day 1). Deadline: 30 Nov 2026 (13 days). Last day is spare time, not work time.
+Start: 17 Nov 2026 (Day 1). Deadline: 8 Dec 2026 (moved from 30 Nov). The timeline below is the original 13 day plan.
 
 ## Who owns what
 
@@ -30,7 +30,8 @@ Everyone writes the report section for their own module and measures their own p
 | 10-11 | 26-27 Nov | Fault tolerance: kill a peer mid-download, re-replication, join sync, packet loss testing. |
 | 12 | 28 Nov | Measurements, graphs. |
 | 13 | 29 Nov | Report, 4-peer demo rehearsal, zip. |
-| - | 30 Nov | Deadline. Spare. |
+| - | 30 Nov - 7 Dec | Extra time: finish integration, report, demo rehearsal. |
+| - | 8 Dec | Deadline. |
 
 ## Why this split works
 
