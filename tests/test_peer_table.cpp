@@ -183,11 +183,13 @@ static void test_list_and_ids_are_sorted() {
 }
 
 // The receiver thread, the timer thread and the CLI all use the table at once.
+// File level on purpose: MSVC refuses a local const used in a lambda without capturing it.
+static const int THREADS = 4;
+static const int PER_THREAD = 200;
+
 static void test_threads() {
     PeerTable t;
     std::atomic<int> errors(0);
-    const int THREADS = 4;
-    const int PER_THREAD = 200;
 
     std::vector<std::thread> workers;
     for (int w = 0; w < THREADS; w++) {
