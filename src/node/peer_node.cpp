@@ -431,7 +431,7 @@ bool PeerNode::share(const std::string& path, std::string& error) {
     return true;
 }
 
-bool PeerNode::download(const std::string& what, std::string& error) {
+bool PeerNode::download(const std::string& what, std::string& error, bool use_own_chunks) {
     if (!started_) {
         error = "not started";
         return false;
@@ -460,6 +460,7 @@ bool PeerNode::download(const std::string& what, std::string& error) {
     std::vector<std::vector<uint32_t>> holders;
     for (uint32_t i = 0; i < f.chunk_count; i++) {
         holders.push_back(storage_->holders(f.file_id, i));
+        if (!use_own_chunks) holders.back().erase(std::remove(holders.back().begin(), holders.back().end(), id_), holders.back().end());
         if (holders.back().empty()) {
             error = "holders of " + f.name + " are not known yet, try again in a few seconds";
             return false;

@@ -61,8 +61,8 @@ public:
     bool chat_private(const std::string& to, const std::string& text, std::string& error);
 
     bool share(const std::string& path, std::string& error);
-    // `what` is a file name or a file id.
-    bool download(const std::string& what, std::string& error);
+    // `what` is a file name or a file id. use_own_chunks false asks every chunk from other peers.
+    bool download(const std::string& what, std::string& error, bool use_own_chunks = true);
 
     std::vector<PeerEntry> peers() const;
     std::vector<FileAnnounceMsg> files() const;
