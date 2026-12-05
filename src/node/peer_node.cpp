@@ -1,0 +1,533 @@
+#include "node/peer_node.h"
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <random>
+#include <set>
+
+#include "common/constants.h"
+#include "common/crc32.h"
+#include "common/time_util.h"
+#include "protocol/packet.h"
+#include "transfer/chunk_sender.h"
+
+namespace fs = std::filesystem;
+
+static const size_t FILE_QUEUE_LOW = 32;
+static const size_t EARLY_MAX = 512;
+static const size_t INCOMING_MAX = 256;
+
+PeerNode::PeerNode(const std::string& name, int port, const std::string& dir)
+    : name_(name), port_(port), dir_(dir) {}
+
+PeerNode::~PeerNode() { crash(); }
+
+void PeerNode::set_on_chat(Chat::ShowFn fn) { on_chat_ = fn; }
+void PeerNode::set_on_notice(NoticeFn fn) { on_notice_ = fn; }
+void PeerNode::set_loss_percent(int percent) {
+    loss_ = percent;
+    if (ch_) ch_->set_loss_percent(percent, 1);
+}
+
+void PeerNode::notice(const std::string& text) {
+    if (on_notice_) on_notice_(text);
+}
+
+bool PeerNode::start(std::string& error) {
+    if (started_) return true;
+    if (!is_valid_peer_name(name_)) {
+        error = "invalid name (1 to 20 printable characters, no spaces, not only digits)";
+        return false;
+    }
+    if (!udp_open(port_, sock_)) {
+        error = "cannot open UDP port " + std::to_string(port_);
+        return false;
+    }
+    port_ = udp_local_port(sock_);
+    if (!build(make_peer_id(), error)) {
+        udp_close(sock_);
+        sock_ = INVALID_SOCK;
+        return false;
+    }
+    started_ = true;
+    return true;
+}
+
+bool PeerNode::build(uint32_t id, std::string& error) {
+    id_ = id;
+    std::error_code ec;
+    fs::create_directories(dir_ + "/chunks", ec);
+    fs::create_directories(dir_ + "/downloads", ec);
+    if (ec) {
+        error = "cannot create folder " + dir_;
+        return false;
+    }
+    store_.reset(new ChunkStore(dir_ + "/chunks"));
+    storage_.reset(new StorageManager(id_, *store_));
+    storage_->load_from_disk();
+    table_.reset(new PeerTable());
+    ch_.reset(new ReliableChannel(sock_, id_));
+    mem_.reset(new Membership(*ch_, *storage_, *table_, id_, name_, port_));
+    chat_.reset(new Chat(*ch_, *table_, id_));
+    dl_.reset(new Downloader());
+
+    if (loss_ > 0) ch_->set_loss_percent(loss_, 1);
+    chat_->set_on_chat(on_chat_);
+    mem_->set_on_copy_actions([this](const std::vector<CopyAction>& plan) {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (const CopyAction& a : plan) jobs_.push_back(Job{a.to, a.file_id, a.index, MSG_CHUNK_STORE, {}});
+    });
+    ch_->set_on_message([this](const Delivered& d) { on_message(d); });
+    ch_->set_on_unreachable([this](const std::string& ip, int p) { mem_->handle_unreachable(ip, p); });
+
+    if (!ch_->start() || !mem_->start()) {
+        error = "cannot start the network threads";
+        return false;
+    }
+    running_ = true;
+    pump_ = std::thread(&PeerNode::pump_loop, this);
+    return true;
+}
+
+void PeerNode::teardown(bool leave) {
+    if (!ch_) return;
+    if (leave) mem_->leave();
+    if (running_.exchange(false) && pump_.joinable()) pump_.join();
+    mem_->stop();
+    ch_->stop();
+    dl_.reset();
+    chat_.reset();
+    mem_.reset();
+    ch_.reset();
+    table_.reset();
+    storage_.reset();
+    store_.reset();
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        jobs_.clear();
+        local_.clear();
+        downloading_ = false;
+    }
+    incoming_.clear();
+    early_.clear();
+}
+
+bool PeerNode::join(const std::string& ip, int port, std::string& error) {
+    if (!started_) {
+        error = "not started";
+        return false;
+    }
+    for (int attempt = 1; attempt <= JOIN_MAX_TRIES; attempt++) {
+        if (!ch_ && !build(make_peer_id(), error)) return false;
+        if (mem_->join(ip, port, JOIN_TIMEOUT_MS)) return true;
+        teardown(false);
+    }
+    error = "no answer from " + ip + ":" + std::to_string(port) + " after " +
+            std::to_string(JOIN_MAX_TRIES) + " tries";
+    return false;
+}
+
+void PeerNode::stop() {
+    if (!started_) return;
+    started_ = false;
+    teardown(true);
+    udp_close(sock_);
+    sock_ = INVALID_SOCK;
+}
+
+void PeerNode::crash() {
+    if (!started_) return;
+    started_ = false;
+    teardown(false);
+    udp_close(sock_);
+    sock_ = INVALID_SOCK;
+}
+
+bool PeerNode::chat_all(const std::string& text, std::string& error) {
+    if (!started_ || !chat_) {
+        error = "not started";
+        return false;
+    }
+    return chat_->send_all(text, error);
+}
+
+bool PeerNode::chat_private(const std::string& to, const std::string& text, std::string& error) {
+    if (!started_ || !chat_) {
+        error = "not started";
+        return false;
+    }
+    return chat_->send_private(to, text, error);
+}
+
+void PeerNode::on_message(const Delivered& d) {
+    if (mem_->handle(d)) return;
+    if (chat_->handle(d)) return;
+    on_file_message(d);
+}
+
+bool PeerNode::find_file(uint32_t file_id, FileAnnounceMsg& out) const {
+    for (const FileAnnounceMsg& f : storage_->list_files())
+        if (f.file_id == file_id) {
+            out = f;
+            return true;
+        }
+    return false;
+}
+
+void PeerNode::send_to(uint32_t peer, uint8_t type, const std::vector<uint8_t>& payload) {
+    PeerEntry p;
+    if (!table_->find(peer, p)) return;
+    ch_->send_reliable(p.ip, p.port, stream_of(type), type, payload);
+}
+
+void PeerNode::send_everyone(uint8_t type, const std::vector<uint8_t>& payload) {
+    for (uint32_t peer : table_->ids()) send_to(peer, type, payload);
+}
+
+void PeerNode::save_and_tell(uint32_t file_id, uint32_t chunk, const std::vector<uint8_t>& data) {
+    if (!storage_->store_chunk(file_id, chunk, data)) return;
+    std::vector<uint8_t> p;
+    encode_chunk_ref(ChunkRefMsg{file_id, chunk}, p);
+    send_everyone(MSG_HAVE, p);
+}
+
+void PeerNode::on_chunk_store(const Delivered& d) {
+    ChunkDataMsg m;
+    if (!decode_chunk_data(d.payload.data(), d.payload.size(), m)) return;
+    FileAnnounceMsg f;
+    if (!find_file(m.file_id, f)) {
+        // the chunk overtook its FILE_ANNOUNCE (other stream), keep it for later
+        if (early_.size() < EARLY_MAX) early_.push_back(d);
+        return;
+    }
+    if (m.chunk_index >= f.chunk_count) return;
+    Key k(m.file_id, m.chunk_index);
+    if (incoming_.size() >= INCOMING_MAX && !incoming_.count(k)) incoming_.erase(incoming_.begin());
+    std::unique_ptr<ChunkAssembler>& a = incoming_[k];
+    if (!a) {
+        uint64_t left = f.size - (uint64_t)m.chunk_index * CHUNK_SIZE;
+        a.reset(new ChunkAssembler((uint32_t)(left < CHUNK_SIZE ? left : CHUNK_SIZE)));
+    }
+    if (!a->add(m) || !a->complete()) return;
+    if (a->crc_ok()) save_and_tell(m.file_id, m.chunk_index, a->data());
+    incoming_.erase(k);
+}
+
+void PeerNode::on_file_message(const Delivered& d) {
+    const uint8_t* p = d.payload.data();
+    size_t n = d.payload.size();
+    if (d.type == MSG_FILE_ANNOUNCE) {
+        FileAnnounceMsg f;
+        if (!decode_file_announce(p, n, f)) return;
+        storage_->on_file_announce(f);
+        std::vector<Delivered> waiting;
+        waiting.swap(early_);
+        for (const Delivered& w : waiting) on_chunk_store(w);
+    } else if (d.type == MSG_HAVE_MAP) {
+        HaveMapMsg m;
+        if (decode_have_map(p, n, m) && m.peer_id == d.sender_id) storage_->on_have_map(m);
+    } else if (d.type == MSG_CHUNK_STORE) {
+        on_chunk_store(d);
+    } else if (d.type == MSG_CHUNK_DATA) {
+        ChunkDataMsg m;
+        if (decode_chunk_data(p, n, m)) dl_->on_chunk_data(d.sender_id, m, now_ms());
+    } else {
+        ChunkRefMsg r;
+        if (!decode_chunk_ref(p, n, r)) return;
+        if (d.type == MSG_HAVE) {
+            storage_->on_have(d.sender_id, r.file_id, r.chunk_index);
+            dl_->on_holder_added(r.file_id, r.chunk_index, d.sender_id, now_ms());
+        } else if (d.type == MSG_CHUNK_ERR) {
+            dl_->on_chunk_err(d.sender_id, r, now_ms());
+        } else if (d.type == MSG_CHUNK_REQUEST) {
+            if (store_->has(r.file_id, r.chunk_index)) {
+                std::lock_guard<std::mutex> lock(mu_);
+                jobs_.push_front(Job{d.sender_id, r.file_id, r.chunk_index, MSG_CHUNK_DATA, {}});
+            } else {
+                send_to(d.sender_id, MSG_CHUNK_ERR, d.payload);
+            }
+        }
+    }
+}
+
+void PeerNode::send_jobs() {
+    std::deque<Job> todo;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        todo.swap(jobs_);
+    }
+    std::deque<Job> later;
+    for (Job& j : todo) {
+        PeerEntry p;
+        if (!table_->find(j.to, p)) continue;
+        if (ch_->queued(p.ip, p.port, STREAM_FILE) >= FILE_QUEUE_LOW) {
+            later.push_back(std::move(j));
+            continue;
+        }
+        if (j.data.empty() && !storage_->load_chunk(j.file_id, j.chunk, j.data)) continue;
+        std::vector<std::vector<uint8_t>> payloads;
+        if (!make_chunk_payloads(j.file_id, j.chunk, j.data.data(), j.data.size(), payloads)) continue;
+        for (const auto& pl : payloads) send_to(j.to, j.type, pl);
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    jobs_.insert(jobs_.end(), std::make_move_iterator(later.begin()), std::make_move_iterator(later.end()));
+}
+
+void PeerNode::feed_local() {
+    std::deque<Key> todo;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        todo.swap(local_);
+    }
+    for (const Key& k : todo) {
+        std::vector<uint8_t> data;
+        std::vector<std::vector<uint8_t>> payloads;
+        if (!storage_->load_chunk(k.first, k.second, data) ||
+            !make_chunk_payloads(k.first, k.second, data.data(), data.size(), payloads)) {
+            dl_->on_chunk_err(id_, ChunkRefMsg{k.first, k.second}, now_ms());
+            continue;
+        }
+        for (const auto& pl : payloads) {
+            ChunkDataMsg m;
+            if (decode_chunk_data(pl.data(), pl.size(), m)) dl_->on_chunk_data(id_, m, now_ms());
+        }
+    }
+}
+
+void PeerNode::check_download() {
+    bool active;
+    FileAnnounceMsg f;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active = downloading_;
+        f = current_;
+    }
+    if (!active) return;
+    DownloadState st = dl_->state();
+    if (st == DL_DONE) {
+        std::vector<uint8_t> data;
+        if (!dl_->take_file(data)) return;
+        std::string path = dir_ + "/downloads/" + f.name;
+        std::ofstream out(path, std::ios::binary);
+        out.write((const char*)data.data(), (std::streamsize)data.size());
+        bool ok = out.good();
+        DownloadStats s = dl_->stats();
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            downloading_ = false;
+            result_.swap(data);
+        }
+        notice(ok ? "downloaded " + f.name + " to " + path + " in " +
+                        std::to_string(s.end_ms - s.start_ms) + " ms"
+                  : "downloaded " + f.name + " but could not write " + path);
+    } else if (st == DL_FAILED) {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            downloading_ = false;
+        }
+        notice("download of " + f.name + " failed: " + dl_->fail_reason());
+    }
+}
+
+void PeerNode::pump_loop() {
+    std::map<uint32_t, std::string> known;
+    while (running_) {
+        std::map<uint32_t, std::string> current;
+        for (const PeerEntry& p : table_->list()) current[p.id] = p.name;
+        for (const auto& old : known)
+            if (!current.count(old.first)) {
+                dl_->on_peer_dead(old.first, now_ms());
+                notice(old.second + " left the group");
+            }
+        for (const auto& now : current)
+            if (!known.count(now.first)) notice(now.second + " joined the group");
+        known.swap(current);
+
+        send_jobs();
+        feed_local();
+        dl_->tick(now_ms());
+        check_download();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+bool PeerNode::share(const std::string& path, std::string& error) {
+    if (!started_) {
+        error = "not started";
+        return false;
+    }
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) {
+        error = "not a file: " + path;
+        return false;
+    }
+    std::string file_name = fs::path(path).filename().string();
+    if (!is_safe_file_name(file_name)) {
+        error = "file name not allowed: " + file_name;
+        return false;
+    }
+    uint64_t size = (uint64_t)fs::file_size(path, ec);
+    if (ec || size == 0 || size > (uint64_t)FILE_CHUNKS_MAX * CHUNK_SIZE) {
+        error = "file must be 1 byte to " + std::to_string((uint64_t)FILE_CHUNKS_MAX * CHUNK_SIZE / (1024 * 1024)) + " MiB";
+        return false;
+    }
+    if (storage_->peers().size() < (size_t)REPLICATION) {
+        error = "need at least " + std::to_string(REPLICATION) + " peers that are known to storage, wait a few seconds after joining";
+        return false;
+    }
+    for (const FileAnnounceMsg& known : storage_->list_files())
+        if (known.name == file_name) {
+            error = "a file named " + file_name + " is already shared";
+            return false;
+        }
+
+    std::vector<uint8_t> content((size_t)size);
+    std::ifstream in(path, std::ios::binary);
+    in.read((char*)content.data(), (std::streamsize)size);
+    if (!in) {
+        error = "cannot read " + path;
+        return false;
+    }
+
+    std::mt19937 rng((unsigned)std::random_device()() ^ id_);
+    FileAnnounceMsg f;
+    FileAnnounceMsg dummy;
+    do {
+        f.file_id = (uint32_t)rng();
+    } while (f.file_id == 0 || find_file(f.file_id, dummy));
+    f.name = file_name;
+    f.size = size;
+    f.chunk_count = chunks_for_size(size);
+    f.file_crc = crc32(content.data(), content.size());
+    std::vector<uint8_t> ann;
+    if (!encode_file_announce(f, ann)) {
+        error = "file cannot be announced";
+        return false;
+    }
+    storage_->on_file_announce(f);
+    send_everyone(MSG_FILE_ANNOUNCE, ann);
+
+    std::vector<std::vector<uint32_t>> holders;
+    if (!storage_->place_file(f.file_id, holders)) {
+        error = "not enough peers to place the chunks";
+        return false;
+    }
+    for (uint32_t i = 0; i < holders.size(); i++) {
+        size_t from = (size_t)i * CHUNK_SIZE;
+        size_t to = std::min(content.size(), from + (size_t)CHUNK_SIZE);
+        std::vector<uint8_t> chunk(content.begin() + from, content.begin() + to);
+        for (uint32_t h : holders[i]) {
+            if (h == id_) {
+                save_and_tell(f.file_id, i, chunk);
+            } else {
+                std::lock_guard<std::mutex> lock(mu_);
+                jobs_.push_back(Job{h, f.file_id, i, MSG_CHUNK_STORE, chunk});
+            }
+        }
+    }
+    return true;
+}
+
+bool PeerNode::download(const std::string& what, std::string& error) {
+    if (!started_) {
+        error = "not started";
+        return false;
+    }
+    std::vector<FileAnnounceMsg> all = storage_->list_files();
+    std::vector<FileAnnounceMsg> match;
+    bool digits = !what.empty() && std::all_of(what.begin(), what.end(), [](char c) { return c >= '0' && c <= '9'; });
+    for (const FileAnnounceMsg& f : all)
+        if (f.name == what || (digits && std::to_string(f.file_id) == what)) match.push_back(f);
+    if (match.empty()) {
+        error = "no such file: " + what;
+        return false;
+    }
+    if (match.size() > 1) {
+        error = "several files are called " + what + ", use the file id from 'files'";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (downloading_) {
+            error = "a download is already running";
+            return false;
+        }
+    }
+    FileAnnounceMsg f = match[0];
+    std::vector<std::vector<uint32_t>> holders;
+    for (uint32_t i = 0; i < f.chunk_count; i++) {
+        holders.push_back(storage_->holders(f.file_id, i));
+        if (holders.back().empty()) {
+            error = "holders of " + f.name + " are not known yet, try again in a few seconds";
+            return false;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        current_ = f;
+        downloading_ = true;
+    }
+    bool ok = dl_->start(f, holders, [this](uint32_t peer, uint32_t file, uint32_t chunk) {
+        if (peer == id_) {
+            std::lock_guard<std::mutex> lock(mu_);
+            local_.push_back(Key(file, chunk));
+            return true;
+        }
+        PeerEntry p;
+        if (!table_->find(peer, p)) return false;
+        std::vector<uint8_t> payload;
+        encode_chunk_ref(ChunkRefMsg{file, chunk}, payload);
+        return ch_->send_reliable(p.ip, p.port, STREAM_FILE, MSG_CHUNK_REQUEST, payload);
+    }, now_ms());
+    if (!ok) {
+        std::lock_guard<std::mutex> lock(mu_);
+        downloading_ = false;
+        error = "download could not start";
+        return false;
+    }
+    return true;
+}
+
+std::vector<PeerEntry> PeerNode::peers() const {
+    return table_ ? table_->list() : std::vector<PeerEntry>();
+}
+
+std::vector<FileAnnounceMsg> PeerNode::files() const {
+    return storage_ ? storage_->list_files() : std::vector<FileAnnounceMsg>();
+}
+
+size_t PeerNode::chunks_on_disk() const { return store_ ? store_->list().size() : 0; }
+
+size_t PeerNode::live_holders(uint32_t file_id, uint32_t chunk) const {
+    return storage_ ? storage_->holders(file_id, chunk).size() : 0;
+}
+
+TransportStats PeerNode::transport_stats() const {
+    return ch_ ? ch_->stats() : TransportStats();
+}
+
+DownloadInfo PeerNode::download_info() const {
+    DownloadInfo info;
+    if (!dl_) return info;
+    info.state = dl_->state();
+    info.file_id = dl_->file_id();
+    dl_->progress(info.done, info.total);
+    info.reason = dl_->fail_reason();
+    std::lock_guard<std::mutex> lock(mu_);
+    info.name = current_.name;
+    return info;
+}
+
+DownloadStats PeerNode::download_stats() const {
+    return dl_ ? dl_->stats() : DownloadStats();
+}
+
+bool PeerNode::take_downloaded(std::vector<uint8_t>& out) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (result_.empty()) return false;
+    out.swap(result_);
+    return true;
+}
