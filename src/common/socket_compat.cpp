@@ -37,9 +37,7 @@ bool udp_open(int port, sock_t& sock) {
     sock_t s = (sock_t)socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCK) return false;
 
-    int yes = 1;
-    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&yes, sizeof(yes));
-
+    // no SO_REUSEADDR, a second peer on the same port must fail
     sockaddr_in addr;
     std::memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;

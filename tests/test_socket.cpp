@@ -24,6 +24,14 @@ int main() {
     CHECK(ip == "127.0.0.1");
     CHECK(port == udp_local_port(a));
 
+    // same port twice fails, and works again once the first socket is closed
+    sock_t dup = INVALID_SOCK;
+    CHECK(!udp_open(port_b, dup));
+    udp_close(b);
+    CHECK(udp_open(port_b, dup));
+    udp_close(dup);
+    CHECK(udp_open(0, b));
+
     // nothing waiting -> timeout returns 0
     CHECK(udp_recv(b, buf, sizeof(buf), ip, port, 50) == 0);
     CHECK(!udp_send(a, "not-an-ip", port_b, msg, 5));
