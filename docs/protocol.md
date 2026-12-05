@@ -131,7 +131,7 @@ Join:
 
 Join sync (new peer takes its share of chunks):
 
-    new -> holders : CHUNK_REQUEST, then CHUNK_DATA back, until it holds its fair share
+    holders -> new : CHUNK_STORE for each chunk of the new peer's share (the holders push)
     new -> every peer : HAVE for each chunk it saved
 
 Chat:
