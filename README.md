@@ -11,12 +11,15 @@ Linux / macOS:
     cmake --build build
     ctest --test-dir build          runs every tests/test_*.cpp
     ./build/peer --name alice --port 5001
+    ./build/peer --name bob --port 5002 --join 127.0.0.1:5001
+
+Type `help` in a peer for the commands (chat, msg, list, files, share, download, status, quit).
 
 Windows (Visual Studio 2022 with the Desktop C++ workload, and CMake):
 
     cmake -S . -B build
     cmake --build build --config Release
-    build\Release\peer.exe
+    build\Release\peer.exe --name alice --port 5001
 
 ## Debug and Release
 
