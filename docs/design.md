@@ -33,7 +33,7 @@ Shared tables (peer table, chunk map) are guarded by one mutex each.
 | Integrity | CRC32 per chunk, CRC32 of the whole file in FILE_ANNOUNCE | Short to write, catches corruption |
 | Download | Window of chunk requests spread over different holders; on timeout or dead peer, retry the chunk on another holder | Multi-source plus failover |
 | Re-replication | When a peer dies, chunks left with 1 copy get copied to a new peer by the lowest-id surviving holder | No two peers do the same work |
-| Join | New peer receives peer list, file list, chunk map, then pulls the chunks that round-robin placement over all live peers (itself included) gives it, from their current holders. Old holders keep their copy | Takes over its share; every peer can work out the same plan |
+| Join | New peer receives peer list, file list, chunk map. Then the current holders push it the chunks that round-robin placement over all live peers (itself included) gives it. Old holders keep their copy | Takes over its share; every peer can work out the same plan |
 
 ## Requirement to module map
 
