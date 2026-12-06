@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <iterator>
 
+#include "common/crc32.h"
+
 namespace fs = std::filesystem;
 
 static std::string chunk_path(const std::string& root, uint32_t file_id, uint32_t index) {
@@ -22,13 +24,23 @@ bool ChunkStore::save(uint32_t file_id, uint32_t index, const std::vector<uint8_
     if (!out) return false;
     out.write(reinterpret_cast<const char*>(data.data()),
               static_cast<std::streamsize>(data.size()));
+    // the crc32 of the data follows it, big endian, so load can notice a damaged file
+    uint32_t crc = crc32(data.data(), data.size());
+    for (int shift = 24; shift >= 0; shift -= 8) out.put(static_cast<char>((crc >> shift) & 0xFF));
     return static_cast<bool>(out);
 }
 
 bool ChunkStore::load(uint32_t file_id, uint32_t index, std::vector<uint8_t>& out) const {
     std::ifstream in(chunk_path(root_dir_, file_id, index), std::ios::binary);
     if (!in) return false;
-    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    std::vector<uint8_t> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (raw.size() <= 4) return false;
+    size_t n = raw.size() - 4;
+    uint32_t stored = 0;
+    for (size_t i = 0; i < 4; i++) stored = (stored << 8) | raw[n + i];
+    if (crc32(raw.data(), n) != stored) return false;
+    raw.resize(n);
+    out.swap(raw);
     return true;
 }
 

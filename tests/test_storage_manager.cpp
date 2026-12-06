@@ -2,6 +2,7 @@
 // load on the source and a store on the target, and every store is told to all others like a HAVE.
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 
@@ -169,6 +170,26 @@ int main() {
             std::vector<uint32_t> h = again.holders(7, i);
             CHECK(h.size() == 1 && h[0] == 1);
         }
+    }
+
+    // a chunk damaged on disk is not claimed after a restart
+    {
+        std::vector<uint32_t> held;
+        for (uint32_t i = 0; i < 8; i++) if (net.stores[1]->has(7, i)) held.push_back(i);
+        CHECK(held.size() >= 2);
+        {
+            std::fstream f("test_sm_tmp/p1/7/" + std::to_string(held[0]) + ".chk",
+                           std::ios::in | std::ios::out | std::ios::binary);
+            char c = 0;
+            f.seekg(10);
+            f.get(c);
+            f.seekp(10);
+            f.put((char)(c ^ 0x40));
+        }
+        StorageManager again(1, *net.stores[1]);
+        CHECK(again.load_from_disk() == held.size() - 1);
+        CHECK(again.holders(7, held[0]).empty());
+        CHECK(again.holders(7, held[1]).size() == 1);
     }
 
     std::filesystem::remove_all("test_sm_tmp");

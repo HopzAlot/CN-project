@@ -33,7 +33,7 @@ public:
     std::vector<CopyAction> on_peer_joined(uint32_t id);
 
     // After a restart: list the chunks saved on disk and record this peer as their holder.
-    // Returns how many were found. Call before sending HAVE_MAP.
+    // Returns how many were found, damaged chunks (crc32 mismatch) are skipped. Call before sending HAVE_MAP.
     size_t load_from_disk();
 
     // --- files and chunks ---

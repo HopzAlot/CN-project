@@ -1,5 +1,6 @@
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 
 #include "check.h"
 #include "common/constants.h"
@@ -39,6 +40,38 @@ int main() {
     CHECK(all.size() == 3 && all[0] == std::make_pair(2u, 0u) && all[1] == std::make_pair(7u, 3u) &&
           all[2] == std::make_pair(7u, 10u));
     CHECK(ChunkStore("test_store_no_such_dir").list().empty());
+
+    // a damaged file is refused: one flipped byte, a cut-off file, a file from before the crc32
+    {
+        std::string path = "test_store_tmp/7/3.chk";
+        std::vector<uint8_t> raw;
+        {
+            std::ifstream in(path, std::ios::binary);
+            raw.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        CHECK(raw.size() == data.size() + 4);
+
+        std::vector<uint8_t> bad = raw;
+        bad[5000] ^= 0x01;
+        std::ofstream(path, std::ios::binary | std::ios::trunc)
+            .write(reinterpret_cast<const char*>(bad.data()), (std::streamsize)bad.size());
+        std::vector<uint8_t> out(1, 42);
+        CHECK(!again.load(7, 3, out));
+        CHECK(out.size() == 1 && out[0] == 42);   // untouched
+
+        std::ofstream(path, std::ios::binary | std::ios::trunc)
+            .write(reinterpret_cast<const char*>(raw.data()), 100);
+        CHECK(!again.load(7, 3, out));
+        std::ofstream(path, std::ios::binary | std::ios::trunc)
+            .write(reinterpret_cast<const char*>(data.data()), (std::streamsize)data.size());
+        CHECK(!again.load(7, 3, out));
+        std::ofstream(path, std::ios::binary | std::ios::trunc);   // empty file
+        CHECK(!again.load(7, 3, out));
+        CHECK(again.has(7, 3));                    // it is there, just not usable
+
+        CHECK(again.save(7, 3, data));             // saving again repairs it
+        CHECK(again.load(7, 3, out) && out == data);
+    }
 
     std::filesystem::remove_all("test_store_tmp");
     return test_result("chunk_store");
