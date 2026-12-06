@@ -117,6 +117,61 @@ static void test_group() {
     for (PeerNode* n : {a.get(), c.get(), d.get(), e.get()}) n->stop();
 }
 
+// one holder has every chunk damaged on its disk: it answers CHUNK_ERR at once and the other
+// holder serves the chunk, so the download does not wait for a chunk timeout
+static void test_damaged_chunk_on_holder() {
+    std::filesystem::remove_all(TMP);
+    const uint32_t CHUNKS = 12;
+    std::vector<uint8_t> content = make_content((size_t)CHUNKS * CHUNK_SIZE - 100);
+    std::string src = std::string(TMP) + "/data.bin";
+    std::filesystem::create_directories(TMP);
+    std::ofstream(src, std::ios::binary).write((const char*)content.data(), (std::streamsize)content.size());
+
+    std::unique_ptr<PeerNode> a = make_node("a"), b = make_node("b"), c = make_node("c");
+    std::string err;
+    CHECK(b->join(LO, a->port(), err));
+    CHECK(c->join(LO, a->port(), err));
+    std::vector<PeerNode*> three = {a.get(), b.get(), c.get()};
+    CHECK(wait_until([&] {
+        for (PeerNode* n : three)
+            if (n->peers().size() != 2) return false;
+        return true;
+    }, 8000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(JOIN_SYNC_DELAY_MS + 1500));
+    CHECK(a->share(src, err));
+    CHECK(wait_until([&] { return copies(three) >= (size_t)CHUNKS * REPLICATION; }, 30000));
+
+    int damaged = 0;
+    for (const auto& f : std::filesystem::recursive_directory_iterator(std::string(TMP) + "/b")) {
+        if (f.path().extension() != ".chk") continue;
+        std::fstream file(f.path(), std::ios::in | std::ios::out | std::ios::binary);
+        char ch = 0;
+        file.get(ch);
+        file.seekp(0);
+        file.put((char)(ch ^ 0x01));
+        damaged++;
+    }
+    CHECK(damaged > 0);
+
+    // a holds some chunks itself, the others are on b and c and b's copies are bad
+    uint64_t start = now_ms();
+    CHECK(a->download("data.bin", err));
+    CHECK(wait_until([&] {
+        DownloadState st = a->download_info().state;
+        return st == DL_DONE || st == DL_FAILED;
+    }, 30000));
+    uint64_t took = now_ms() - start;
+    if (a->download_info().state == DL_FAILED) std::printf("failed: %s\n", a->download_info().reason.c_str());
+    CHECK(a->download_info().state == DL_DONE);
+    CHECK(took < CHUNK_TIMEOUT_MS);
+    std::vector<uint8_t> got;
+    CHECK(wait_until([&] { return a->take_downloaded(got); }, 5000));   // the pump thread hands it over
+    CHECK(got == content);
+    std::printf("download with %d damaged chunks on b: %llu ms\n", damaged, (unsigned long long)took);
+
+    for (PeerNode* n : three) n->stop();
+}
+
 static void test_join_fails() {
     std::unique_ptr<PeerNode> n = make_node("lonely");
     std::string err;
@@ -142,6 +197,7 @@ int main() {
     test_bad_input();
     test_join_fails();
     test_group();
+    test_damaged_chunk_on_holder();
     std::filesystem::remove_all(TMP);
     net_cleanup();
     return test_result("test_peer_node");

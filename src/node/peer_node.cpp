@@ -267,7 +267,15 @@ void PeerNode::send_jobs() {
             later.push_back(std::move(j));
             continue;
         }
-        if (j.data.empty() && !storage_->load_chunk(j.file_id, j.chunk, j.data)) continue;
+        if (j.data.empty() && !storage_->load_chunk(j.file_id, j.chunk, j.data)) {
+            // missing or damaged on disk: tell the requester now, so it asks another holder
+            if (j.type == MSG_CHUNK_DATA) {
+                std::vector<uint8_t> ref;
+                encode_chunk_ref(ChunkRefMsg{j.file_id, j.chunk}, ref);
+                send_to(j.to, MSG_CHUNK_ERR, ref);
+            }
+            continue;
+        }
         std::vector<std::vector<uint8_t>> payloads;
         if (!make_chunk_payloads(j.file_id, j.chunk, j.data.data(), j.data.size(), payloads)) continue;
         for (const auto& pl : payloads) send_to(j.to, j.type, pl);

@@ -39,8 +39,14 @@ std::vector<CopyAction> StorageManager::on_peer_joined(uint32_t id) {
 
 size_t StorageManager::load_from_disk() {
     std::vector<std::pair<uint32_t, uint32_t>> found = store_.list();
-    for (const auto& c : found) map_.add_holder(c.first, c.second, self_);
-    return found.size();
+    size_t good = 0;
+    std::vector<uint8_t> data;
+    for (const auto& c : found) {
+        if (!store_.load(c.first, c.second, data)) continue;   // damaged: do not claim to hold it
+        map_.add_holder(c.first, c.second, self_);
+        good++;
+    }
+    return good;
 }
 
 void StorageManager::on_file_announce(const FileAnnounceMsg& m) {
