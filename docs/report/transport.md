@@ -30,33 +30,37 @@ The scheme is selective repeat.
 - **Two streams** have separate sequence numbers and windows, so a file transfer cannot block chat or heartbeats.
 - **Unreliable packets** (HEARTBEAT, DISCOVER, ACK) carry seq 0 and take no part in ordering.
 - **JOIN** restarts the numbering in both directions. A JOIN seen again within 2.2 s is a resend and does not reset a second time.
+- **No session id.** A peer picks a new random `sender_id` at every start, and receiver state is kept per (sender_id, stream), so a restarted peer never meets its old sequence numbers. A JOIN also wipes the sender state for that address. A separate session id would only help if a restart drew the same 32 bit id again on the same address.
 
 ## Testing
 
 `tests/test_transport.cpp` forges single packets to check ordering, duplicates, the window limits and the JOIN rules, and runs two real peers on loopback with 15 to 20 % simulated loss in both directions.
 
+`tests/test_integration.cpp` runs all modules together on loopback at 0 % and 5 % loss: four peers join, a 48 chunk file is shared during chat, a fifth peer joins late, then downloads the file while a holder is killed. The file arrives intact (about 2.5 to 3.3 s) and every chunk is back to two copies. No transport bug was found. The test suite passes on Linux and Windows.
+
 ## Measurement
 
-**Method.** `tools/measure_transport.cpp` sends 1024 messages of 1024 bytes (1 MiB) from one peer to another on loopback. A loss simulator discards the given share of outgoing datagrams on both sides, so data and ACKs are both lost. Each row is the mean of 5 runs. Release build, g++ 15.2, Linux, 12 logical CPUs.
+**Method.** `tools/measure_transport.cpp` sends 1024 messages of 1024 bytes (1 MiB) from one peer to another on loopback. A loss simulator discards the given share of outgoing datagrams on both sides, so data and ACKs are both lost. Each row is the mean of 5 runs. Release build (`-O3`), g++ 15.2, Linux 7.0, 12 logical CPUs. Measured again on 8 Dec 2026 on the final code (main after PR #39).
 
 Run it with `./build/measure_transport 1024 5`.
 
 | Loss | Time (s) | Goodput (KiB/s) | min to max | Resends | Resends per 100 messages | Failed runs |
 |---|---|---|---|---|---|---|
-| 0 % | 0.016 | 63772 | 59671 to 69162 | 0 | 0.0 | 0 |
-| 5 % | 9.825 | 104.3 | 99.7 to 106.0 | 112 | 11.0 | 0 |
-| 10 % | 15.428 | 66.6 | 59.8 to 70.6 | 244 | 23.8 | 0 |
-| 20 % | 28.443 | 36.1 | 33.5 to 39.7 | 591 | 57.7 | 0 |
+| 0 % | 0.009 | 128542 | 93031 to 216403 | 0 | 0.0 | 0 |
+| 5 % | 9.819 | 104.3 | 99.8 to 106.1 | 112 | 11.0 | 0 |
+| 10 % | 15.426 | 66.6 | 59.8 to 70.6 | 244 | 23.8 | 0 |
+| 20 % | 28.428 | 36.2 | 33.5 to 39.7 | 591 | 57.7 | 0 |
 
 **Discussion.**
 
 - Resends are close to the expected number. A message is resent when either the data or its ACK is lost, with probability 1 - (1 - p)^2. Resending until both get through costs on average 1 / (1 - p)^2 - 1 extra sends per message: 10.8 % at p = 5 %, 23.5 % at 10 % and 56.3 % at 20 %.
 - Goodput falls sharply as soon as there is loss. A lost packet at the front of the window stops the sender until the fixed 200 ms timeout expires, while the round trip on loopback is far below 1 ms.
-- The 0 % figure measures CPU and loopback speed, not a network.
+- The 0 % figure measures CPU and loopback speed, not a network, and varies a lot between runs (about 2x between the slowest and fastest run).
+- With loss the numbers are the same as in the first measurement (1 Dec), because the loss simulator uses fixed seeds and the transport code has not changed since the window fix.
 
 ## A window bug found by measuring
 
-The first version limited the number of unacknowledged packets to 16 but not their range. With one packet missing and later ones acknowledged, it sent packets the receiver had to throw away.
+These numbers are from the first measurement, before the fix (the old version is not in the final code). The first version limited the number of unacknowledged packets to 16 but not their range. With one packet missing and later ones acknowledged, it sent packets the receiver had to throw away.
 
 | 5 % loss in both directions | Goodput (KiB/s) | Resends per 100 messages |
 |---|---|---|
@@ -78,4 +82,4 @@ The range limit removes the wasted resends. Its cost appears when ACKs are lost:
 - No fast retransmit. Resending after a few later ACKs would avoid most of the waiting.
 - Per packet ACKs. An ACK that also carried the receiver's next expected seq would cover earlier lost ACKs.
 - No congestion control or flow control beyond the fixed window.
-- Tested only on loopback and Linux. Not yet measured between machines.
+- Measured only on loopback and Linux. Not yet measured between machines or on Windows.
