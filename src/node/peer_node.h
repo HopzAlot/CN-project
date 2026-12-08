@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -72,9 +73,26 @@ public:
     DownloadInfo download_info() const;
     DownloadStats download_stats() const;
     bool take_downloaded(std::vector<uint8_t>& out);
+    // chunk copies of our own shares that no holder has confirmed (HAVE) yet
+    size_t upload_pending() const;
 
 private:
     typedef std::pair<uint32_t, uint32_t> Key;
+
+    // one file we shared, until every holder confirmed its chunks
+    struct Upload {
+        std::string name;
+        uint32_t chunk_count = 0;
+        std::set<uint32_t> short_chunks;    // a holder left before storing them
+    };
+
+    // what we last saw of a file's chunk map, to notice when chunks have no copy left
+    struct FileWatch {
+        uint32_t available = 0;
+        uint64_t last_progress_ms = 0;
+        bool seen_complete = false;
+        bool reported = false;
+    };
 
     struct Job {
         uint32_t to, file_id, chunk;
@@ -96,6 +114,10 @@ private:
     void check_download();
     bool find_file(uint32_t file_id, FileAnnounceMsg& out) const;
     void notice(const std::string& text);
+    void upload_confirmed(uint32_t holder, uint32_t file_id, uint32_t chunk);
+    void upload_peer_left(uint32_t peer, const std::string& name);
+    std::string finish_upload_locked(uint32_t file_id);
+    void check_files(uint64_t now);
 
     std::string name_;
     int port_;
@@ -119,12 +141,18 @@ private:
     std::atomic<bool> running_{false};
     std::thread pump_;
 
-    mutable std::mutex mu_;           // guards jobs_, local_, current_, result_
+    mutable std::mutex mu_;           // guards jobs_, local_, current_, result_, uploads_, pending_
     std::deque<Job> jobs_;
     std::deque<Key> local_;
     FileAnnounceMsg current_;
     bool downloading_ = false;
     std::vector<uint8_t> result_;
+    std::map<uint32_t, Upload> uploads_;
+    std::map<Key, std::set<uint32_t>> pending_;   // (file, chunk) -> holders that have not confirmed
+
+    // pump thread only
+    std::map<uint32_t, FileWatch> watch_;
+    uint64_t next_file_check_ms_ = 0;
 
     // receiver thread only
     std::map<Key, std::unique_ptr<ChunkAssembler>> incoming_;

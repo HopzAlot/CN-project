@@ -1,9 +1,13 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <thread>
 
 #include "check.h"
@@ -192,12 +196,124 @@ static void test_bad_input() {
     n->stop();
 }
 
+// notices one peer printed, safe to read from the test thread
+struct Notes {
+    std::mutex mu;
+    std::vector<std::string> lines;
+    PeerNode::NoticeFn fn() {
+        return [this](const std::string& t) {
+            std::lock_guard<std::mutex> lock(mu);
+            lines.push_back(t);
+        };
+    }
+    bool has(const std::string& part) {
+        std::lock_guard<std::mutex> lock(mu);
+        for (const std::string& l : lines)
+            if (l.find(part) != std::string::npos) return true;
+        return false;
+    }
+};
+
+static size_t lost_chunks(PeerNode& p, uint32_t file_id, uint32_t chunks) {
+    size_t n = 0;
+    for (uint32_t i = 0; i < chunks; i++)
+        if (p.live_holders(file_id, i) == 0) n++;
+    return n;
+}
+
+// Two holders crash together, so some chunks have no copy: every peer reports the file incomplete.
+// One of them restarts with its folder and rejoins: every peer, the one it joins through included,
+// learns the chunks are back.
+static void test_lost_chunks_and_rejoin() {
+    std::filesystem::remove_all(TMP);
+    const uint32_t CHUNKS = 24;
+    std::vector<uint8_t> content = make_content((size_t)CHUNKS * CHUNK_SIZE);
+    std::string src = std::string(TMP) + "/data.bin";
+    std::filesystem::create_directories(TMP);
+    std::ofstream(src, std::ios::binary).write((const char*)content.data(), (std::streamsize)content.size());
+
+    std::map<std::string, Notes> notes;
+    std::map<std::string, std::unique_ptr<PeerNode>> n;
+    for (const char* name : {"a", "b", "c", "d"}) n[name] = make_node(name, Chat::ShowFn(), notes[name].fn());
+    std::string err;
+    for (const char* name : {"b", "c", "d"}) CHECK(n[name]->join(LO, n["a"]->port(), err));
+    std::this_thread::sleep_for(std::chrono::milliseconds(JOIN_SYNC_DELAY_MS + 1500));
+    CHECK(n["a"]->share(src, err));
+    CHECK(wait_until([&] { return notes["a"].has("data.bin shared: all 24 chunks"); }, 30000));
+    CHECK(n["a"]->upload_pending() == 0);
+    uint32_t file_id = n["a"]->files()[0].file_id;
+
+    // placement is round robin over the sorted ids: two neighbours share some chunks and nobody else has them
+    std::vector<std::pair<uint32_t, std::string>> ring;
+    for (auto& kv : n) ring.push_back(std::make_pair(kv.second->id(), kv.first));
+    std::sort(ring.begin(), ring.end());
+    std::string x, y;
+    for (size_t i = 0; i < ring.size() && x.empty(); i++) {
+        const std::string& p = ring[i].second;
+        const std::string& q = ring[(i + 1) % ring.size()].second;
+        if (p != "a" && q != "a") {
+            x = p;
+            y = q;
+        }
+    }
+    std::string other;
+    for (const char* name : {"b", "c", "d"})
+        if (name != x && name != y) other = name;
+    n[x]->crash();
+    n[y]->crash();
+    n[x].reset();
+    n[y].reset();
+
+    CHECK(wait_until([&] { return notes[other].has("data.bin is incomplete"); }, 12000));
+    CHECK(wait_until([&] { return notes["a"].has("data.bin is incomplete"); }, 2000));
+    CHECK(lost_chunks(*n["a"], file_id, CHUNKS) > 0);
+
+    // x comes back with its chunks on disk
+    n[x] = make_node(x, Chat::ShowFn(), notes[x + "2"].fn());
+    CHECK(n[x]->join(LO, n["a"]->port(), err));
+    CHECK(wait_until([&] {
+        return lost_chunks(*n["a"], file_id, CHUNKS) == 0 && lost_chunks(*n[other], file_id, CHUNKS) == 0;
+    }, 8000));
+    CHECK(wait_until([&] { return notes["a"].has("data.bin is complete again"); }, 3000));
+
+    for (auto& kv : n)
+        if (kv.second) kv.second->stop();
+}
+
+// A holder leaves while the share is still being sent: the sharer is told, and quit can see the
+// upload is not finished.
+static void test_holder_leaves_during_share() {
+    std::filesystem::remove_all(TMP);
+    const uint32_t CHUNKS = 64;
+    std::vector<uint8_t> content = make_content((size_t)CHUNKS * CHUNK_SIZE);
+    std::string src = std::string(TMP) + "/big.bin";
+    std::filesystem::create_directories(TMP);
+    std::ofstream(src, std::ios::binary).write((const char*)content.data(), (std::streamsize)content.size());
+
+    Notes notes;
+    std::unique_ptr<PeerNode> a = make_node("a", Chat::ShowFn(), notes.fn()), b = make_node("b"), c = make_node("c");
+    std::string err;
+    CHECK(b->join(LO, a->port(), err));
+    CHECK(c->join(LO, a->port(), err));
+    std::this_thread::sleep_for(std::chrono::milliseconds(JOIN_SYNC_DELAY_MS + 1500));
+    a->set_loss_percent(20);    // slow the upload down so b surely leaves in the middle
+    CHECK(a->share(src, err));
+    CHECK(a->upload_pending() > 0);
+    b->stop();
+    CHECK(wait_until([&] { return notes.has("big.bin: b left before storing"); }, 12000));
+    CHECK(a->upload_pending() > 0);     // c is still receiving
+    a->stop();
+    c->stop();
+}
+
 int main() {
     net_init();
     test_bad_input();
     test_join_fails();
     test_group();
     test_damaged_chunk_on_holder();
+    test_lost_chunks_and_rejoin();
+    test_holder_leaves_during_share();
     std::filesystem::remove_all(TMP);
     net_cleanup();
     return test_result("test_peer_node");

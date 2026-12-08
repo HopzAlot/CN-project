@@ -19,6 +19,9 @@ namespace fs = std::filesystem;
 static const size_t FILE_QUEUE_LOW = 32;
 static const size_t EARLY_MAX = 512;
 static const size_t INCOMING_MAX = 256;
+static const uint64_t FILE_CHECK_MS = 1000;
+// a file that has chunks with no copy and got no new chunk for this long is reported incomplete
+static const uint64_t INCOMPLETE_AFTER_MS = 5000;
 
 PeerNode::PeerNode(const std::string& name, int port, const std::string& dir)
     : name_(name), port_(port), dir_(dir) {}
@@ -110,9 +113,13 @@ void PeerNode::teardown(bool leave) {
         jobs_.clear();
         local_.clear();
         downloading_ = false;
+        uploads_.clear();
+        pending_.clear();
     }
     incoming_.clear();
     early_.clear();
+    watch_.clear();
+    next_file_check_ms_ = 0;
 }
 
 bool PeerNode::join(const std::string& ip, int port, std::string& error) {
@@ -222,7 +229,17 @@ void PeerNode::on_file_message(const Delivered& d) {
     if (d.type == MSG_FILE_ANNOUNCE) {
         FileAnnounceMsg f;
         if (!decode_file_announce(p, n, f)) return;
+        FileAnnounceMsg known;
+        bool is_new = !find_file(f.file_id, known);
         storage_->on_file_announce(f);
+        // chunks of this file on our disk from before a restart: the HAVE_MAPs sent when the
+        // WELCOME arrived could not include it (the file was not known yet), so send them now
+        HaveMapMsg m;
+        std::vector<uint8_t> map;
+        if (is_new && storage_->make_have_map(f.file_id, m) &&
+            std::any_of(m.bitmap.begin(), m.bitmap.end(), [](uint8_t b) { return b != 0; }) &&
+            encode_have_map(m, map))
+            send_everyone(MSG_HAVE_MAP, map);
         std::vector<Delivered> waiting;
         waiting.swap(early_);
         for (const Delivered& w : waiting) on_chunk_store(w);
@@ -239,6 +256,7 @@ void PeerNode::on_file_message(const Delivered& d) {
         if (!decode_chunk_ref(p, n, r)) return;
         if (d.type == MSG_HAVE) {
             storage_->on_have(d.sender_id, r.file_id, r.chunk_index);
+            upload_confirmed(d.sender_id, r.file_id, r.chunk_index);
             dl_->on_holder_added(r.file_id, r.chunk_index, d.sender_id, now_ms());
         } else if (d.type == MSG_CHUNK_ERR) {
             dl_->on_chunk_err(d.sender_id, r, now_ms());
@@ -349,6 +367,7 @@ void PeerNode::pump_loop() {
             if (!current.count(old.first)) {
                 dl_->on_peer_dead(old.first, now_ms());
                 notice(old.second + " left the group");
+                upload_peer_left(old.first, old.second);
             }
         for (const auto& now : current)
             if (!known.count(now.first)) notice(now.second + " joined the group");
@@ -358,6 +377,7 @@ void PeerNode::pump_loop() {
         feed_local();
         dl_->tick(now_ms());
         check_download();
+        check_files(now_ms());
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 }
@@ -423,6 +443,15 @@ bool PeerNode::share(const std::string& path, std::string& error) {
         error = "not enough peers to place the chunks";
         return false;
     }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        Upload& u = uploads_[f.file_id];
+        u.name = f.name;
+        u.chunk_count = f.chunk_count;
+        for (uint32_t i = 0; i < holders.size(); i++)
+            for (uint32_t h : holders[i])
+                if (h != id_) pending_[Key(f.file_id, i)].insert(h);
+    }
     for (uint32_t i = 0; i < holders.size(); i++) {
         size_t from = (size_t)i * CHUNK_SIZE;
         size_t to = std::min(content.size(), from + (size_t)CHUNK_SIZE);
@@ -437,6 +466,98 @@ bool PeerNode::share(const std::string& path, std::string& error) {
         }
     }
     return true;
+}
+
+// Called with mu_ held, once no copy of file_id is waiting for a HAVE. Returns the notice.
+std::string PeerNode::finish_upload_locked(uint32_t file_id) {
+    auto it = uploads_.find(file_id);
+    if (it == uploads_.end()) return "";
+    const Upload& u = it->second;
+    std::string text = u.short_chunks.empty()
+        ? u.name + " shared: all " + std::to_string(u.chunk_count) + " chunks stored on " +
+              std::to_string(REPLICATION) + " peers each"
+        : u.name + " shared, but " + std::to_string(u.short_chunks.size()) + " of " +
+              std::to_string(u.chunk_count) + " chunks have fewer than " + std::to_string(REPLICATION) +
+              " copies (a holder left)";
+    uploads_.erase(it);
+    return text;
+}
+
+static bool file_has_pending(const std::map<std::pair<uint32_t, uint32_t>, std::set<uint32_t>>& pending,
+                             uint32_t file_id) {
+    auto it = pending.lower_bound(std::make_pair(file_id, 0u));
+    return it != pending.end() && it->first.first == file_id;
+}
+
+void PeerNode::upload_confirmed(uint32_t holder, uint32_t file_id, uint32_t chunk) {
+    std::string text;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = pending_.find(Key(file_id, chunk));
+        if (it == pending_.end() || !it->second.erase(holder)) return;
+        if (!it->second.empty()) return;
+        pending_.erase(it);
+        if (!file_has_pending(pending_, file_id)) text = finish_upload_locked(file_id);
+    }
+    if (!text.empty()) notice(text);
+}
+
+void PeerNode::upload_peer_left(uint32_t peer, const std::string& name) {
+    std::vector<std::string> texts;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        std::map<uint32_t, size_t> missed;     // file -> chunks the peer never confirmed
+        for (auto it = pending_.begin(); it != pending_.end();) {
+            if (it->second.erase(peer)) {
+                missed[it->first.first]++;
+                uploads_[it->first.first].short_chunks.insert(it->first.second);
+            }
+            if (it->second.empty()) it = pending_.erase(it);
+            else ++it;
+        }
+        for (const auto& m : missed) {
+            texts.push_back(uploads_[m.first].name + ": " + name + " left before storing " +
+                            std::to_string(m.second) + " chunks");
+            if (!file_has_pending(pending_, m.first)) texts.push_back(finish_upload_locked(m.first));
+        }
+    }
+    for (const std::string& t : texts) notice(t);
+}
+
+size_t PeerNode::upload_pending() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    size_t n = 0;
+    for (const auto& kv : pending_) n += kv.second.size();
+    return n;
+}
+
+void PeerNode::check_files(uint64_t now) {
+    if (now < next_file_check_ms_) return;
+    next_file_check_ms_ = now + FILE_CHECK_MS;
+    for (const FileAnnounceMsg& f : storage_->list_files()) {
+        uint32_t available = 0;
+        for (uint32_t i = 0; i < f.chunk_count; i++)
+            if (!storage_->holders(f.file_id, i).empty()) available++;
+        auto found = watch_.find(f.file_id);
+        if (found == watch_.end()) {
+            FileWatch fresh;
+            fresh.last_progress_ms = now;
+            found = watch_.insert(std::make_pair(f.file_id, fresh)).first;
+        }
+        FileWatch& w = found->second;
+        if (available > w.available) w.last_progress_ms = now;
+        w.available = available;
+        if (available == f.chunk_count) {
+            if (w.reported) notice(f.name + " is complete again, every chunk has a copy");
+            w.reported = false;
+            w.seen_complete = true;
+        } else if (!w.reported && (w.seen_complete || now - w.last_progress_ms >= INCOMPLETE_AFTER_MS)) {
+            // either chunks were lost (all their holders left), or the upload stopped half way
+            notice(f.name + " is incomplete: " + std::to_string(f.chunk_count - available) + " of " +
+                   std::to_string(f.chunk_count) + " chunks have no copy, a download will fail");
+            w.reported = true;
+        }
+    }
 }
 
 bool PeerNode::download(const std::string& what, std::string& error, bool use_own_chunks) {
