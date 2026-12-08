@@ -27,8 +27,9 @@ static void help() {
 
 static std::string human_size(uint64_t n) {
     char buf[32];
-    if (n >= 1024ull * 1024) std::snprintf(buf, sizeof buf, "%.1f MiB", n / (1024.0 * 1024.0));
-    else if (n >= 1024) std::snprintf(buf, sizeof buf, "%.1f KiB", n / 1024.0);
+    // decimal units like browsers show; from 999950 B on, so it never prints "1000.0 KB"
+    if (n >= 999950) std::snprintf(buf, sizeof buf, "%.1f MB", n / 1e6);
+    else if (n >= 1000) std::snprintf(buf, sizeof buf, "%.1f KB", n / 1e3);
     else std::snprintf(buf, sizeof buf, "%llu B", (unsigned long long)n);
     return buf;
 }
