@@ -61,6 +61,8 @@ public:
     bool chat_all(const std::string& text, std::string& error);
     bool chat_private(const std::string& to, const std::string& text, std::string& error);
 
+    // A file with the same name, size and crc as one already shared is a resume: the chunks that
+    // no peer holds any more are sent again, under the old file id.
     bool share(const std::string& path, std::string& error);
     // `what` is a file name or a file id. use_own_chunks false asks every chunk from other peers.
     bool download(const std::string& what, std::string& error, bool use_own_chunks = true);
@@ -114,6 +116,7 @@ private:
     void feed_local();
     void check_download();
     bool find_file(uint32_t file_id, FileAnnounceMsg& out) const;
+    bool resume_share(const FileAnnounceMsg& f, std::vector<uint8_t>& content, std::string& error);
     void notice(const std::string& text);
     void upload_confirmed(uint32_t holder, uint32_t file_id, uint32_t chunk);
     void upload_peer_left(uint32_t peer, const std::string& name);
@@ -127,6 +130,7 @@ private:
     int loss_ = 0;
     sock_t sock_ = INVALID_SOCK;
     bool started_ = false;
+    uint64_t joined_ms_ = 0;          // when our last join() succeeded, 0 = we started the group
 
     std::unique_ptr<ChunkStore> store_;
     std::unique_ptr<StorageManager> storage_;
@@ -142,7 +146,7 @@ private:
     std::atomic<bool> running_{false};
     std::thread pump_;
 
-    mutable std::mutex mu_;           // guards jobs_, local_, current_, result_, uploads_, pending_
+    mutable std::mutex mu_;           // guards jobs_, local_, current_, result_, uploads_, pending_, incomplete_
     std::deque<Job> jobs_;
     std::deque<Key> local_;
     FileAnnounceMsg current_;
@@ -150,6 +154,7 @@ private:
     std::vector<uint8_t> result_;
     std::map<uint32_t, Upload> uploads_;
     std::map<Key, std::set<uint32_t>> pending_;   // (file, chunk) -> holders that have not confirmed
+    std::set<uint32_t> incomplete_;               // files check_files() reported as missing chunks
 
     // pump thread only
     std::map<uint32_t, FileWatch> watch_;

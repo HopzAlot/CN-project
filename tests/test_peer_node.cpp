@@ -267,6 +267,10 @@ static void test_lost_chunks_and_rejoin() {
     CHECK(wait_until([&] { return notes[other].has("data.bin is incomplete"); }, 12000));
     CHECK(wait_until([&] { return notes["a"].has("data.bin is incomplete"); }, 2000));
     CHECK(lost_chunks(*n["a"], file_id, CHUNKS) > 0);
+    // lost after the file was complete: download says so instead of "try again"
+    CHECK(!n[other]->download("data.bin", err));
+    CHECK(err.find("data.bin is incomplete: " + std::to_string(lost_chunks(*n[other], file_id, CHUNKS)) +
+                   " of 24 chunks have no copy (their holders left)") != std::string::npos);
 
     // x comes back with its chunks on disk
     n[x] = make_node(x, Chat::ShowFn(), notes[x + "2"].fn());
@@ -324,6 +328,88 @@ static void test_holder_leaves_during_share() {
     for (PeerNode* n : three) n->stop();
 }
 
+// The sharer quits right after `share`, so the chunks still in its queue reach nobody. It starts
+// again with the same folder and shares the same file: only the lost chunks are sent, under the
+// old file id, and every peer can download the whole file. Also the errors around it.
+static void test_resume_share_after_quit() {
+    std::filesystem::remove_all(TMP);
+    const uint32_t CHUNKS = 300;
+    std::vector<uint8_t> content = make_content((size_t)CHUNKS * CHUNK_SIZE - 777);
+    std::string src = std::string(TMP) + "/big.bin";
+    std::string other_src = std::string(TMP) + "/other/big.bin";
+    std::filesystem::create_directories(std::string(TMP) + "/other");
+    std::ofstream(src, std::ios::binary).write((const char*)content.data(), (std::streamsize)content.size());
+    std::vector<uint8_t> changed = content;
+    changed[5] ^= 1;
+    std::ofstream(other_src, std::ios::binary).write((const char*)changed.data(), (std::streamsize)changed.size());
+
+    std::map<std::string, Notes> notes;
+    std::map<std::string, std::unique_ptr<PeerNode>> n;
+    for (const char* name : {"a", "b", "c", "d"}) n[name] = make_node(name, Chat::ShowFn(), notes[name].fn());
+    std::string err;
+    for (const char* name : {"b", "c", "d"}) CHECK(n[name]->join(LO, n["a"]->port(), err));
+    std::this_thread::sleep_for(std::chrono::milliseconds(JOIN_SYNC_DELAY_MS + 1500));
+
+    CHECK(n["a"]->share(src, err));
+    CHECK(!n["a"]->share(src, err));                     // its own upload is still running
+    CHECK(err.find("still being shared") != std::string::npos);
+    CHECK(wait_until([&] { return n["b"]->files().size() == 1; }, 3000));
+    CHECK(!n["b"]->download("big.bin", err));            // chunks still on the way, not lost
+    CHECK(err.find("not known yet") != std::string::npos);
+    uint32_t file_id = n["a"]->files()[0].file_id;
+    CHECK(n["a"]->upload_pending() > 0);
+    n["a"]->stop();                                      // quit at once: the queue is lost
+    n["a"].reset();
+
+    // the others settle (re-replication of a's own chunks), some chunks stay without a copy
+    CHECK(wait_until([&] { return notes["b"].has("big.bin is incomplete"); }, 15000));
+    size_t lost = lost_chunks(*n["b"], file_id, CHUNKS);
+    CHECK(lost > 0);
+    CHECK(!n["b"]->download("big.bin", err));
+    CHECK(err.find("big.bin is incomplete: " + std::to_string(lost) + " of 300 chunks have no copy (their holders left)") != std::string::npos);
+
+    n["a"] = make_node("a", Chat::ShowFn(), notes["a2"].fn());
+    CHECK(n["a"]->join(LO, n["b"]->port(), err));
+    CHECK(!n["a"]->share(src, err));                     // maps of the others not in yet
+    CHECK(err.find("joined just now") != std::string::npos);
+    CHECK(!n["a"]->download("big.bin", err));
+    CHECK(err.find("not known yet") != std::string::npos);   // lost chunks, but too early to call them lost
+    std::this_thread::sleep_for(std::chrono::milliseconds(3200));
+    CHECK(!n["a"]->share(other_src, err));               // same name, other content
+    CHECK(err.find("different content") != std::string::npos);
+    // a's own chunks on disk count again, so fewer may be missing than before it came back
+    size_t still = lost_chunks(*n["a"], file_id, CHUNKS);
+    CHECK(still > 0 && still <= lost);
+    CHECK(n["a"]->share(src, err));
+    CHECK(notes["a2"].has("resuming big.bin: " + std::to_string(still) + " of 300 chunks had no copy"));
+    CHECK(wait_until([&] { return notes["a2"].has("big.bin shared: all 300 chunks"); }, 30000));
+
+    std::vector<PeerNode*> all = {n["a"].get(), n["b"].get(), n["c"].get(), n["d"].get()};
+    for (PeerNode* p : all) {
+        CHECK(p->files().size() == 1);
+        CHECK(p->files()[0].file_id == file_id);         // no second copy of the file under a new id
+        CHECK(wait_until([&] { return lost_chunks(*p, file_id, CHUNKS) == 0; }, 5000));
+    }
+    CHECK(wait_until([&] { return notes["b"].has("big.bin is complete again"); }, 3000));
+    CHECK(!n["a"]->share(src, err));
+    CHECK(err.find("already shared and complete") != std::string::npos);
+
+    CHECK(n["c"]->download("big.bin", err, false));
+    CHECK(wait_until([&] {
+        DownloadState st = n["c"]->download_info().state;
+        return st == DL_DONE || st == DL_FAILED;
+    }, 60000));
+    if (n["c"]->download_info().state == DL_FAILED) std::printf("failed: %s\n", n["c"]->download_info().reason.c_str());
+    CHECK(n["c"]->download_info().state == DL_DONE);
+    CHECK(wait_until([&] { return notes["c"].has("downloaded big.bin"); }, 5000));
+    std::vector<uint8_t> got;
+    CHECK(n["c"]->take_downloaded(got));
+    CHECK(got == content);
+
+    for (auto& kv : n)
+        if (kv.second) kv.second->stop();
+}
+
 int main() {
     net_init();
     test_bad_input();
@@ -332,6 +418,7 @@ int main() {
     test_damaged_chunk_on_holder();
     test_lost_chunks_and_rejoin();
     test_holder_leaves_during_share();
+    test_resume_share_after_quit();
     std::filesystem::remove_all(TMP);
     net_cleanup();
     return test_result("test_peer_node");
