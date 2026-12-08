@@ -457,9 +457,11 @@ bool PeerNode::share(const std::string& path, std::string& error) {
         Upload& u = uploads_[f.file_id];
         u.name = f.name;
         u.chunk_count = f.chunk_count;
-        for (uint32_t i = 0; i < holders.size(); i++)
+        for (uint32_t i = 0; i < holders.size(); i++) {
+            u.planned[i] = holders[i];
             for (uint32_t h : holders[i])
                 if (h != id_) pending_[Key(f.file_id, i)].insert(h);
+        }
     }
     for (uint32_t i = 0; i < holders.size(); i++) {
         size_t from = (size_t)i * CHUNK_SIZE;
@@ -530,6 +532,7 @@ bool PeerNode::resume_share(const FileAnnounceMsg& f, std::vector<uint8_t>& cont
             size_t from = (size_t)c.first * CHUNK_SIZE;
             size_t to = std::min(content.size(), from + (size_t)CHUNK_SIZE);
             std::vector<uint8_t> chunk(content.begin() + from, content.begin() + to);
+            u.planned[c.first] = c.second;
             for (uint32_t h : c.second) {
                 if (h == id_) {
                     keep_here.push_back(std::make_pair(c.first, chunk));
@@ -580,18 +583,26 @@ void PeerNode::upload_confirmed(uint32_t holder, uint32_t file_id, uint32_t chun
     if (!text.empty()) notice(text);
 }
 
-// A holder left before confirming some chunks of our shares. Each such chunk is one copy short.
-// If we hold the chunk ourselves, re-replication already copies it from us. Otherwise the other
-// holder may not have it yet either, so nobody could copy it: we send it again from the file we
-// still keep, to the live peer with the fewest chunks of that file.
+// A holder left while one of our shares was still running. A chunk it was planned to hold is
+// one copy short, and the copy that is left is safe only if its holder already has it:
+// - we hold the chunk ourselves: re-replication copies it from our disk, nothing extra;
+// - the leaver never confirmed it, or it did but the other holder has not confirmed yet: the
+//   other holder may not have it, so nobody could copy it. We send it again from the file we
+//   still keep, to the live peer with the fewest chunks of that file.
 void PeerNode::upload_peer_left(uint32_t peer, const std::string& name) {
-    std::map<uint32_t, std::vector<uint32_t>> missed;     // file -> chunks the peer never confirmed
+    std::map<uint32_t, std::vector<uint32_t>> missed;     // file -> chunks to send again
+    std::map<uint32_t, size_t> unstored;                  // file -> chunks the peer never confirmed
     {
         std::lock_guard<std::mutex> lock(mu_);
-        for (auto it = pending_.begin(); it != pending_.end();) {
-            if (it->second.erase(peer)) missed[it->first.first].push_back(it->first.second);
-            if (it->second.empty()) it = pending_.erase(it);
-            else ++it;
+        for (const auto& up : uploads_) {
+            for (const auto& pc : up.second.planned) {
+                if (std::find(pc.second.begin(), pc.second.end(), peer) == pc.second.end()) continue;
+                auto it = pending_.find(Key(up.first, pc.first));
+                if (it == pending_.end()) continue;       // every holder confirmed: re-replication's job
+                if (it->second.erase(peer)) unstored[up.first]++;
+                missed[up.first].push_back(pc.first);     // the leaver or the other holder is unconfirmed
+                if (it->second.empty()) pending_.erase(it);
+            }
         }
     }
     if (missed.empty()) return;
@@ -647,6 +658,7 @@ void PeerNode::upload_peer_left(uint32_t peer, const std::string& name) {
                 size_t to = std::min(u.content.size(), from + (size_t)CHUNK_SIZE);
                 std::vector<uint8_t> chunk(u.content.begin() + from, u.content.begin() + to);
                 resent++;
+                u.planned[t.first].push_back(t.second);
                 if (t.second == id_) {
                     keep_here.push_back(std::make_pair(t.first, std::move(chunk)));
                 } else {
@@ -654,9 +666,10 @@ void PeerNode::upload_peer_left(uint32_t peer, const std::string& name) {
                     jobs_.push_back(Job{t.second, file_id, t.first, MSG_CHUNK_STORE, std::move(chunk)});
                 }
             }
-            std::string text = u.name + ": " + name + " left before storing " + std::to_string(m.second.size()) +
-                               " chunks";
-            if (resent > 0) text += ", sending " + std::to_string(resent) + " of them to other peers";
+            size_t never = unstored.count(file_id) ? unstored[file_id] : 0;
+            std::string text = u.name + ": " + name + " left " +
+                               (never > 0 ? "before storing " + std::to_string(never) + " chunks" : "during the share");
+            if (resent > 0) text += ", sending " + std::to_string(resent) + " chunks again to other peers";
             texts.push_back(text);
             if (!file_has_pending(pending_, file_id)) texts.push_back(finish_upload_locked(file_id));
         }

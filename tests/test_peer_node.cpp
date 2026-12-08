@@ -286,8 +286,9 @@ static void test_lost_chunks_and_rejoin() {
 
 // A holder leaves while the share is still being sent. The sharer is told, quit can see the upload
 // is not finished, and the chunks the holder never stored are sent to other peers, so in the end
-// every chunk has REPLICATION copies again.
-static void test_holder_leaves_during_share() {
+// every chunk has REPLICATION copies again. b_stores_first > 0: b leaves only after it stored that
+// many chunks, whose other holder may not have them yet (they must be sent again too).
+static void test_holder_leaves_during_share(size_t b_stores_first) {
     std::filesystem::remove_all(TMP);
     const uint32_t CHUNKS = 64;
     std::vector<uint8_t> content = make_content((size_t)CHUNKS * CHUNK_SIZE);
@@ -304,8 +305,9 @@ static void test_holder_leaves_during_share() {
     a->set_loss_percent(20);    // slow the upload down so b surely leaves in the middle
     CHECK(a->share(src, err));
     CHECK(a->upload_pending() > 0);
+    if (b_stores_first > 0) CHECK(wait_until([&] { return b->chunks_on_disk() >= b_stores_first; }, 20000));
     b->stop();
-    CHECK(wait_until([&] { return notes.has("big.bin: b left before storing"); }, 12000));
+    CHECK(wait_until([&] { return notes.has("big.bin: b left"); }, 12000));
     CHECK(a->upload_pending() > 0);     // c and d are still receiving
     a->set_loss_percent(0);
     CHECK(wait_until([&] { return notes.has("big.bin shared: all 64 chunks"); }, 30000));
@@ -417,7 +419,8 @@ int main() {
     test_group();
     test_damaged_chunk_on_holder();
     test_lost_chunks_and_rejoin();
-    test_holder_leaves_during_share();
+    test_holder_leaves_during_share(0);
+    test_holder_leaves_during_share(4);
     test_resume_share_after_quit();
     std::filesystem::remove_all(TMP);
     net_cleanup();
