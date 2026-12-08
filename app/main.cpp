@@ -159,6 +159,7 @@ int main(int argc, char** argv) {
     std::printf("%s is online on port %d, id %u. Type help for the commands.\n", name.c_str(), node.port(), node.id());
 
     std::string line;
+    bool quit_warned = false;
     while (std::printf("> "), std::fflush(stdout), std::getline(std::cin, line)) {
         std::istringstream in(line);
         std::string cmd, rest;
@@ -169,7 +170,14 @@ int main(int argc, char** argv) {
 
         err.clear();
         if (cmd.empty()) continue;
-        if (cmd == "quit" || cmd == "exit") break;
+        if (cmd == "quit" || cmd == "exit") {
+            size_t left = node.upload_pending();
+            if (left == 0 || quit_warned) break;
+            // leaving now loses the copies still in our queue
+            std::printf("upload not finished (%zu chunk copies not stored yet), type quit again to leave anyway\n", left);
+            quit_warned = true;
+            continue;
+        }
         else if (cmd == "help") help();
         else if (cmd == "list") show_peers(node);
         else if (cmd == "files") show_files(node);
