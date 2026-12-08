@@ -280,8 +280,9 @@ static void test_lost_chunks_and_rejoin() {
         if (kv.second) kv.second->stop();
 }
 
-// A holder leaves while the share is still being sent: the sharer is told, and quit can see the
-// upload is not finished.
+// A holder leaves while the share is still being sent. The sharer is told, quit can see the upload
+// is not finished, and the chunks the holder never stored are sent to other peers, so in the end
+// every chunk has REPLICATION copies again.
 static void test_holder_leaves_during_share() {
     std::filesystem::remove_all(TMP);
     const uint32_t CHUNKS = 64;
@@ -291,19 +292,36 @@ static void test_holder_leaves_during_share() {
     std::ofstream(src, std::ios::binary).write((const char*)content.data(), (std::streamsize)content.size());
 
     Notes notes;
-    std::unique_ptr<PeerNode> a = make_node("a", Chat::ShowFn(), notes.fn()), b = make_node("b"), c = make_node("c");
+    std::unique_ptr<PeerNode> a = make_node("a", Chat::ShowFn(), notes.fn()), b = make_node("b"), c = make_node("c"),
+                              d = make_node("d");
     std::string err;
-    CHECK(b->join(LO, a->port(), err));
-    CHECK(c->join(LO, a->port(), err));
+    for (PeerNode* n : {b.get(), c.get(), d.get()}) CHECK(n->join(LO, a->port(), err));
     std::this_thread::sleep_for(std::chrono::milliseconds(JOIN_SYNC_DELAY_MS + 1500));
     a->set_loss_percent(20);    // slow the upload down so b surely leaves in the middle
     CHECK(a->share(src, err));
     CHECK(a->upload_pending() > 0);
     b->stop();
     CHECK(wait_until([&] { return notes.has("big.bin: b left before storing"); }, 12000));
-    CHECK(a->upload_pending() > 0);     // c is still receiving
-    a->stop();
-    c->stop();
+    CHECK(a->upload_pending() > 0);     // c and d are still receiving
+    a->set_loss_percent(0);
+    CHECK(wait_until([&] { return notes.has("big.bin shared: all 64 chunks"); }, 30000));
+    CHECK(a->upload_pending() == 0);
+
+    // every chunk has 2 copies among the peers still here (counted on disk, not from a map)
+    std::vector<PeerNode*> three = {a.get(), c.get(), d.get()};
+    uint32_t file_id = a->files()[0].file_id;
+    CHECK(wait_until([&] {
+        for (uint32_t i = 0; i < CHUNKS; i++)
+            if (c->live_holders(file_id, i) < (size_t)REPLICATION) return false;
+        return true;
+    }, 10000));
+    CHECK(copies(three) >= (size_t)CHUNKS * REPLICATION);
+    {
+        std::lock_guard<std::mutex> lock(notes.mu);
+        for (const std::string& l : notes.lines)
+            if (l.find("big.bin") != std::string::npos) std::printf("a: %s\n", l.c_str());
+    }
+    for (PeerNode* n : three) n->stop();
 }
 
 int main() {

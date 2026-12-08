@@ -83,7 +83,8 @@ private:
     struct Upload {
         std::string name;
         uint32_t chunk_count = 0;
-        std::set<uint32_t> short_chunks;    // a holder left before storing them
+        std::set<uint32_t> short_chunks;    // a holder left and no other peer could take the copy
+        std::vector<uint8_t> content;       // the file, to send a chunk again if a holder leaves
     };
 
     // what we last saw of a file's chunk map, to notice when chunks have no copy left
