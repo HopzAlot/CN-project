@@ -43,7 +43,12 @@ static bool parse_int(const std::string& s, int lo, int hi, int& out) {
 
 static void show_peers(PeerNode& node) {
     std::vector<PeerEntry> peers = node.peers();
-    std::printf("you: %s (id %u)\n", node.name().c_str(), node.id());
+    // our address as the others see it: the interface that leads to a peer,
+    // or to the internet if we are alone
+    std::string target = peers.empty() ? "8.8.8.8" : peers.front().ip;
+    std::string ip = local_ip_toward(target);
+    if (ip.empty()) ip = "unknown";
+    std::printf("you: %-15s id %-10u %s:%d\n", node.name().c_str(), node.id(), ip.c_str(), node.port());
     for (const PeerEntry& p : peers) std::printf("%-20s id %-10u %s:%d\n", p.name.c_str(), p.id, p.ip.c_str(), p.port);
     if (peers.empty()) std::printf("nobody else is online\n");
 }
