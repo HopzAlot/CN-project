@@ -87,6 +87,7 @@ private:
         uint32_t chunk_count = 0;
         std::set<uint32_t> short_chunks;    // a holder left and no other peer could take the copy
         std::vector<uint8_t> content;       // the file, to send a chunk again if a holder leaves
+        std::map<uint32_t, std::vector<uint32_t>> planned;   // chunk -> holders it was sent to
     };
 
     // what we last saw of a file's chunk map, to notice when chunks have no copy left
