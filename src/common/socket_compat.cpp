@@ -107,6 +107,28 @@ void udp_close(sock_t sock) {
     if (sock != INVALID_SOCK) CLOSE_SOCKET(sock);
 }
 
+std::string local_ip_toward(const std::string& target_ip) {
+    sockaddr_in addr;
+    std::memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(9);
+    if (inet_pton(AF_INET, target_ip.c_str(), &addr.sin_addr) != 1) return "";
+
+    sock_t s = (sock_t)socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCK) return "";
+    std::string result;
+    if (connect(s, (sockaddr*)&addr, sizeof(addr)) == 0) {
+        sockaddr_in local;
+        socklen_t len = sizeof(local);
+        char text[INET_ADDRSTRLEN];
+        if (getsockname(s, (sockaddr*)&local, &len) == 0 && local.sin_addr.s_addr != 0 &&
+            inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text)))
+            result = text;
+    }
+    CLOSE_SOCKET(s);
+    return result;
+}
+
 bool parse_addr(const std::string& text, std::string& ip, int& port) {
     size_t colon = text.rfind(':');
     if (colon == std::string::npos || colon == 0 || colon + 1 >= text.size()) return false;

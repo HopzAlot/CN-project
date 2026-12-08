@@ -36,6 +36,10 @@ int main() {
     CHECK(udp_recv(b, buf, sizeof(buf), ip, port, 50) == 0);
     CHECK(!udp_send(a, "not-an-ip", port_b, msg, 5));
 
+    // the route to loopback goes out of loopback; a bad address gives ""
+    CHECK(local_ip_toward("127.0.0.1") == "127.0.0.1");
+    CHECK(local_ip_toward("not-an-ip").empty());
+
     std::string pip;
     int pport;
     CHECK(parse_addr("192.168.1.5:5001", pip, pport) && pip == "192.168.1.5" && pport == 5001);

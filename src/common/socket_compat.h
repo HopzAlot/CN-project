@@ -32,6 +32,11 @@ int udp_recv(sock_t sock, uint8_t* buf, int cap, std::string& ip, int& port, int
 
 void udp_close(sock_t sock);
 
+// This machine's IPv4 address on the interface that leads to target_ip, e.g. the LAN
+// address. Connecting a UDP socket only picks a route, no packet is sent.
+// Returns "" if there is no route.
+std::string local_ip_toward(const std::string& target_ip);
+
 // Splits "1.2.3.4:5000". Returns false if the format is wrong.
 bool parse_addr(const std::string& text, std::string& ip, int& port);
 
