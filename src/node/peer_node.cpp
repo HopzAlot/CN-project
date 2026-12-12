@@ -809,7 +809,16 @@ std::vector<FileAnnounceMsg> PeerNode::files() const {
 size_t PeerNode::chunks_on_disk() const { return store_ ? store_->list().size() : 0; }
 
 size_t PeerNode::live_holders(uint32_t file_id, uint32_t chunk) const {
-    return storage_ ? storage_->holders(file_id, chunk).size() : 0;
+    if (!storage_) return 0;
+    std::vector<uint32_t> h = storage_->holders(file_id, chunk);
+    // during our own share the map also lists the planned holders, do not count one before its HAVE
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = pending_.find(Key(file_id, chunk));
+    if (it == pending_.end()) return h.size();
+    size_t n = 0;
+    for (uint32_t p : h)
+        if (!it->second.count(p)) n++;
+    return n;
 }
 
 TransportStats PeerNode::transport_stats() const {

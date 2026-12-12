@@ -360,6 +360,7 @@ static void test_resume_share_after_quit() {
     CHECK(err.find("not known yet") != std::string::npos);
     uint32_t file_id = n["a"]->files()[0].file_id;
     CHECK(n["a"]->upload_pending() > 0);
+    CHECK(lost_chunks(*n["a"], file_id, CHUNKS) > 0);   // the sharer counts only confirmed copies
     n["a"]->stop();                                      // quit at once: the queue is lost
     n["a"].reset();
 
