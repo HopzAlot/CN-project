@@ -81,5 +81,5 @@ Decisions that are already made. Code and docs must follow them. To change one, 
 
 ### Storage
 
-- Chunks are saved on disk as `peer_data/<name>/<file_id>/<index>.chk`. Each file is the chunk followed by its crc32 (4 bytes, big endian). `ChunkStore::load` refuses a chunk whose crc32 does not match, and a restart does not claim such chunks.
+- Chunks are saved on disk as `p2p_<name>/chunks/<file_id>/<index>.chk` (the peer folder can be changed with `--dir`). Each file is the chunk followed by its crc32 (4 bytes, big endian). `ChunkStore::load` refuses a chunk whose crc32 does not match, and a restart does not claim such chunks.
 - `choose_holders` picks `REPLICATION` consecutive peers from the sorted peer id list, starting at `(file_id + index) % n`. It is only for the first placement. After peers join or leave, use `ChunkMap`, never recompute.

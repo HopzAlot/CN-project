@@ -12,10 +12,11 @@ Every peer runs the same program. There is no server. One UDP socket per peer.
 
 ## Threads per peer
 
-- receiver: reads the socket, hands packets to transport
-- timer: retransmits unacked packets, sends heartbeats, expires dead peers
-- cli: reads the user's commands
-- downloader workers: only while a download is running
+- receiver: reads the socket and delivers messages to the other modules
+- retransmit timer: resends unacked packets
+- membership timer: sends heartbeats, expires dead peers
+- node worker: sends chunks, runs the download, checks which files are complete
+- main: reads the user's commands
 
 Shared tables (peer table, chunk map) are guarded by one mutex each.
 

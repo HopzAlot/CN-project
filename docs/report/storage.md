@@ -7,7 +7,7 @@ A file shared by one peer must be stored on the group, not on one machine. Every
 ## Design
 
 - **Chunks.** A file is cut into 16 KB chunks (`CHUNK_SIZE`). Each chunk has a CRC32, and the whole file has one, both in FILE_ANNOUNCE. A chunk is sent as 16 packets of 1 KB.
-- **Chunk store.** Each peer saves its chunks on disk in `peer_data/<name>/`. After a restart `load_from_disk()` lists them again and the peer announces them in HAVE_MAP.
+- **Chunk store.** Each peer saves its chunks on disk in `p2p_<name>/chunks/` (the peer folder can be changed with `--dir`). After a restart `load_from_disk()` lists them again and the peer announces them in HAVE_MAP.
 - **Chunk map.** Every peer keeps the full map `chunk -> holders` (`ChunkMap`), updated by HAVE and HAVE_MAP messages. There is no central index, and any peer can start a download.
 - **First placement.** Chunk `i` of file `f` goes to the peers at positions `(f + i) mod n` and the next one in the sorted peer list (`choose_holders`). The chunks are spread evenly, and a different file starts at a different peer.
 - **Re-replication.** When a peer dies, each chunk with fewer than 2 live holders is copied by its lowest-id surviving holder to the least loaded live peer that does not hold it. Every peer runs the same function on the same map and gets the same plan, so each peer only does the copies that start with itself, and no two peers do the same work. Chunks with no live holder are listed as lost.
