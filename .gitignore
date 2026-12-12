@@ -8,4 +8,5 @@ out/
 
 # runtime data of each peer (stored chunks, downloads)
 peer_data/
+p2p_*/
 shared_files/
