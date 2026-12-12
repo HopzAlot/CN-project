@@ -248,16 +248,16 @@ static void test_full_queue_names_the_peer() {
     know(b, a);
 
     std::string err;
-    int failed = 0;
-    for (int i = 0; i < WINDOW_SIZE + SEND_QUEUE_LIMIT + 50; i++) {
-        if (!a.chat.send_all("m" + std::to_string(i), err)) {
-            failed++;
-            CHECK(err.find("ghost") != std::string::npos);
-            CHECK(err.find("hamna") == std::string::npos);      // the live peer is not blamed
-        }
+    // fill only ghost's queue: broadcasting thousands of messages could fill the live peer's too
+    for (int i = 0; i < WINDOW_SIZE + SEND_QUEUE_LIMIT; i++) CHECK(a.chat.send_private("ghost", "x", err));
+
+    const int N = 50;
+    for (int i = 0; i < N; i++) {
+        CHECK(!a.chat.send_all("m" + std::to_string(i), err));
+        CHECK(err.find("ghost") != std::string::npos);
+        CHECK(err.find("hamna") == std::string::npos);      // the live peer is not blamed
     }
-    CHECK(failed == 50);
-    CHECK(wait_until([&] { return b.count() == (size_t)(WINDOW_SIZE + SEND_QUEUE_LIMIT + 50); }, 20000));
+    CHECK(wait_until([&] { return b.count() == (size_t)N; }, 20000));
     udp_close(dead_sock);
 }
 
