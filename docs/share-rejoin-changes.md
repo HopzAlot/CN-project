@@ -113,6 +113,7 @@ afaq download:  DONE, identical to the original (113,246,208 bytes)
 
 | Fix | Files | Owner |
 |---|---|---|
-| Cause 2: the sharer's `files` still counts planned holders, not confirmed ones (the new notices make it less misleading). | `src/storage`, `src/node/peer_node.cpp` | Afaq, Hamdan |
-| `test_chat` `test_full_queue_names_the_peer` failed now and then on a slow 2-core machine (also on unchanged main): it sends 4146 messages as fast as it can and sometimes the live peer's queue fills too. | `tests/test_chat.cpp` | Hamna |
 | Resume only refills chunks with no copy at all; a chunk left with 1 copy is refilled by re-replication, as before. | | |
+
+Fixed on 12 Dec: cause 2 (`files` now counts a holder of our own share only after its HAVE) and the
+flaky full queue test in `test_chat`.
