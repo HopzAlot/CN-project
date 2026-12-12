@@ -10,3 +10,7 @@ out/
 peer_data/
 p2p_*/
 shared_files/
+
+# web front end
+web/node_modules/
+web/dist/
