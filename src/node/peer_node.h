@@ -70,6 +70,7 @@ public:
     std::vector<PeerEntry> peers() const;
     std::vector<FileAnnounceMsg> files() const;
     size_t chunks_on_disk() const;
+    // holders known to have the chunk (not the ones our own share is still sending it to)
     size_t live_holders(uint32_t file_id, uint32_t chunk) const;
     TransportStats transport_stats() const;
     DownloadInfo download_info() const;
