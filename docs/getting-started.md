@@ -17,7 +17,7 @@
         cmake --build build
         peer          (build/peer on Linux)
 
-   You should see `p2p_share peer, protocol v1`. If not, tell Hamdan.
+   You should see a line starting `usage: peer --name NAME`. If not, tell Hamdan.
 5. Read `docs/design.md`, `docs/protocol.md` and `docs/conventions.md`.
 
 ## Daily routine
