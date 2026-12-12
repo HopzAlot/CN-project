@@ -31,6 +31,10 @@ target_link_libraries(measure_download PRIVATE p2p_core)
 add_executable(measure_storage tools/measure_storage.cpp)
 target_link_libraries(measure_storage PRIVATE p2p_core)
 
+# membership and chat measurements for the report
+add_executable(measure_membership tools/measure_membership.cpp)
+target_link_libraries(measure_membership PRIVATE p2p_core)
+
 # every tests/test_*.cpp becomes its own program, run them all with: ctest --test-dir build
 enable_testing()
 file(GLOB TEST_SRC CONFIGURE_DEPENDS tests/test_*.cpp)
@@ -42,7 +46,7 @@ foreach(test_file ${TEST_SRC})
     list(APPEND TEST_TARGETS ${test_name})
 endforeach()
 
-foreach(t p2p_core peer measure_transport measure_storage measure_download ${TEST_TARGETS})
+foreach(t p2p_core peer measure_transport measure_storage measure_download measure_membership ${TEST_TARGETS})
     if(NOT MSVC)
         target_compile_options(${t} PRIVATE -Wall -Wextra)
     endif()
