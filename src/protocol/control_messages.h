@@ -53,6 +53,15 @@ bool decode_welcome(const uint8_t* p, size_t len, WelcomeMsg& m);
 bool encode_chat(const ChatMsg& m, std::vector<uint8_t>& out);
 bool decode_chat(const uint8_t* p, size_t len, ChatMsg& m);
 
+// CHAT_HISTORY: one earlier group message. The sender is given by name, it may have left.
+const uint32_t CHAT_HISTORY_MAX = 50;   // messages a peer keeps and sends to a newcomer
+struct ChatHistoryMsg {
+    std::string name;
+    std::string text;
+};
+bool encode_chat_history(const ChatHistoryMsg& m, std::vector<uint8_t>& out);
+bool decode_chat_history(const uint8_t* p, size_t len, ChatHistoryMsg& m);
+
 bool encode_have_map(const HaveMapMsg& m, std::vector<uint8_t>& out);
 bool decode_have_map(const uint8_t* p, size_t len, HaveMapMsg& m);
 

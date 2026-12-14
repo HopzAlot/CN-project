@@ -46,6 +46,7 @@ public:
     // Set before start(). Both are called from internal threads.
     void set_on_chat(Chat::ShowFn fn);
     void set_on_notice(NoticeFn fn);
+    void set_on_history(Chat::HistoryFn fn);
     void set_loss_percent(int percent);
 
     bool start(std::string& error);
@@ -144,6 +145,7 @@ private:
 
     Chat::ShowFn on_chat_;
     NoticeFn on_notice_;
+    Chat::HistoryFn on_history_;
 
     std::atomic<bool> running_{false};
     std::thread pump_;

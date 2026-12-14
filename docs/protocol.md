@@ -42,6 +42,8 @@ Packets with a wrong version or a length that does not match are dropped.
 | 0x0C | CHUNK_DATA | 1 | yes | one fragment of a requested chunk |
 | 0x0D | CHUNK_ERR | 1 | yes | I do not have that chunk |
 | 0x0E | HAVE_MAP | 0 | yes | which chunks of a file a peer holds, as a bitmap |
+| 0x0F | CHAT_HISTORY_REQUEST | 0 | yes | a newcomer asks the peer it joined through for earlier group messages |
+| 0x10 | CHAT_HISTORY | 0 | yes | one earlier group message |
 
 ## Streams
 
@@ -65,6 +67,8 @@ Packets with a wrong version or a length that does not match are dropped.
 | HAVE, CHUNK_REQUEST, CHUNK_ERR | u32 file_id, u32 chunk_index |
 | CHUNK_STORE, CHUNK_DATA | u32 file_id, u32 chunk_index, u16 frag_no, u16 frag_count, u32 chunk_crc32, data (1 to 1024 bytes, the rest of the payload) |
 | HAVE_MAP | u32 file_id, u32 peer_id, bitmap |
+| CHAT_HISTORY_REQUEST | empty |
+| CHAT_HISTORY | str name (who wrote it), str text (at most 1000 bytes) |
 
 The peer's IP in JOIN and DISCOVER is not sent, the receiver uses the address the packet came from.
 
@@ -138,6 +142,15 @@ Chat:
 
     sender -> each peer : CHAT (stream 0, seq n)
     peer -> sender      : ACK n
+
+Chat history (after a successful join):
+
+    new -> bootstrap : CHAT_HISTORY_REQUEST
+    bootstrap -> new : CHAT_HISTORY x n   (oldest first, n <= 50)
+
+Every peer keeps the last 50 group messages in memory; private messages are never kept. The
+bootstrap sends only what was said before the newcomer's JOIN reached it, later messages arrive
+as normal CHAT.
 
 Sharing a file (owner):
 

@@ -59,7 +59,7 @@ export class Session {
     if (!e) return;
     switch (e.type) {
       case 'chat':
-        this.add({ kind: e.private ? 'private' : 'chat', from: e.from, text: e.text });
+        this.add({ kind: e.private ? 'private' : 'chat', from: e.from, text: e.text, history: e.history });
         break;
       case 'notice': {
         const joined = e.text.match(/^(\S+) joined the group$/);

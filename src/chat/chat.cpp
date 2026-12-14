@@ -68,6 +68,67 @@ Chat::Chat(ReliableChannel& channel, PeerTable& table, uint32_t my_id)
     : ch_(channel), table_(table), my_id_(my_id) {}
 
 void Chat::set_on_chat(ShowFn fn) { on_chat_ = fn; }
+void Chat::set_on_history(HistoryFn fn) { on_history_ = fn; }
+void Chat::set_my_name(const std::string& name) { my_name_ = name; }
+
+void Chat::remember(const std::string& name, const std::string& text) {
+    std::lock_guard<std::mutex> lock(mu_);
+    history_.push_back(Past{next_n_++, name, text});
+    if (history_.size() > CHAT_HISTORY_MAX) {
+        history_.pop_front();
+        if (received_ > 0) received_--;
+    }
+}
+
+void Chat::request_history(const std::string& ip, int port) {
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        asked_ip_ = ip;
+        asked_port_ = port;
+    }
+    ch_.send_reliable(ip, port, STREAM_CONTROL, MSG_CHAT_HISTORY_REQUEST, std::vector<uint8_t>());
+}
+
+void Chat::peer_joining(uint32_t id) {
+    std::lock_guard<std::mutex> lock(mu_);
+    join_mark_[id] = next_n_;
+}
+
+void Chat::send_history(const PeerEntry& to) {
+    std::deque<Past> copy;
+    uint64_t mark;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = join_mark_.find(to.id);
+        mark = it == join_mark_.end() ? next_n_ : it->second;
+        copy = history_;
+    }
+    for (const Past& past : copy) {
+        if (past.n >= mark) continue;       // it got this one as a normal CHAT
+        std::vector<uint8_t> payload;
+        if (encode_chat_history(ChatHistoryMsg{past.name, past.text}, payload))
+            ch_.send_reliable(to.ip, to.port, STREAM_CONTROL, MSG_CHAT_HISTORY, payload);
+    }
+}
+
+void Chat::on_history_entry(const Delivered& d) {
+    ChatHistoryMsg m;
+    if (!decode_chat_history(d.payload.data(), d.payload.size(), m)) return;
+    std::string name = clean_text(m.name), text = clean_text(m.text);
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        // only from the peer we asked, and no more than it may keep
+        if (d.ip != asked_ip_ || d.port != asked_port_ || received_ >= CHAT_HISTORY_MAX) return;
+        // older than anything that already arrived live
+        history_.insert(history_.begin() + received_, Past{0, name, text});
+        received_++;
+        if (history_.size() > CHAT_HISTORY_MAX) {
+            history_.pop_front();
+            received_--;
+        }
+    }
+    if (on_history_) on_history_(name, text);
+}
 
 bool Chat::send_all(const std::string& text, std::string& error) {
     error.clear();
@@ -85,6 +146,7 @@ bool Chat::send_all(const std::string& text, std::string& error) {
         error = "the message does not fit in one packet";
         return false;
     }
+    remember(my_name_.empty() ? "?" : my_name_, text);
     std::string refused;
     for (size_t i = 0; i < peers.size(); i++) {
         if (ch_.send_reliable(peers[i].ip, peers[i].port, STREAM_CONTROL, MSG_CHAT, payload)) continue;
@@ -138,6 +200,13 @@ bool Chat::send_private(const std::string& to, const std::string& text, std::str
 }
 
 bool Chat::handle(const Delivered& d) {
+    if (d.type == MSG_CHAT_HISTORY_REQUEST || d.type == MSG_CHAT_HISTORY) {
+        PeerEntry member;
+        if (!table_.find(d.sender_id, member) || member.ip != d.ip || member.port != d.port) return true;
+        if (d.type == MSG_CHAT_HISTORY_REQUEST) send_history(member);
+        else on_history_entry(d);
+        return true;
+    }
     if (d.type != MSG_CHAT) return false;
 
     ChatMsg m;
@@ -152,6 +221,7 @@ bool Chat::handle(const Delivered& d) {
     if (m.target_id == my_id_) is_private = true;
     else if (m.target_id != CHAT_TO_EVERYONE) return true;                   // meant for another peer
 
+    if (!is_private) remember(from.name, clean_text(m.text));
     if (on_chat_) on_chat_(from, clean_text(m.text), is_private);
     return true;
 }

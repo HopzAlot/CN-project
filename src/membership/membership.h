@@ -48,6 +48,9 @@ public:
 
     // Set before start(). Called from the receiver thread or the timer thread, keep it short.
     void set_on_copy_actions(CopyFn fn);
+    // Called for a JOIN from a peer that is not in the table yet, before it is added.
+    typedef std::function<void(uint32_t id)> JoiningFn;
+    void set_on_peer_joining(JoiningFn fn);
 
     // Starts the thread that sends a HEARTBEAT every HEARTBEAT_MS and drops silent peers.
     bool start();
@@ -115,6 +118,7 @@ private:
     std::map<Addr, uint64_t> join_sent_at_;     // address -> when we last sent it a JOIN
     std::map<uint32_t, uint64_t> join_due_;     // id -> when to call StorageManager::on_peer_joined
     CopyFn on_copy_;
+    JoiningFn on_joining_;
 };
 
 #endif

@@ -140,6 +140,10 @@ int main(int argc, char** argv) {
         std::printf("\n%s%s: %s\n> ", from.name.c_str(), is_private ? " (private)" : "", text.c_str());
         std::fflush(stdout);
     });
+    node.set_on_history([](const std::string& from, const std::string& text) {
+        std::printf("\n[history] %s: %s\n> ", from.c_str(), text.c_str());
+        std::fflush(stdout);
+    });
     node.set_on_notice([](const std::string& text) {
         std::printf("\n* %s\n> ", text.c_str());
         std::fflush(stdout);

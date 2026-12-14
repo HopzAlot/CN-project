@@ -413,12 +413,44 @@ static void test_resume_share_after_quit() {
         if (kv.second) kv.second->stop();
 }
 
+// A peer that joins later gets the earlier group messages from the peer it joined through, in
+// order and once. Private messages are not kept.
+static void test_chat_history() {
+    std::filesystem::remove_all(TMP);
+    std::unique_ptr<PeerNode> a = make_node("a"), b = make_node("b");
+    std::string err;
+    CHECK(b->join(LO, a->port(), err));
+    CHECK(wait_until([&] { return a->peers().size() == 1; }, 5000));
+    CHECK(a->chat_all("one", err));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(b->chat_all("two", err));
+    CHECK(b->chat_private("a", "secret", err));
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+    std::mutex mu;
+    std::vector<std::string> old;
+    std::unique_ptr<PeerNode> c(new PeerNode("c", 0, std::string(TMP) + "/c"));
+    c->set_on_history([&](const std::string& name, const std::string& text) {
+        std::lock_guard<std::mutex> lock(mu);
+        old.push_back(name + ": " + text);
+    });
+    CHECK(c->start(err));
+    CHECK(c->join(LO, a->port(), err));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        CHECK(old == (std::vector<std::string>{"a: one", "b: two"}));
+    }
+    for (PeerNode* n : {a.get(), b.get(), c.get()}) n->stop();
+}
+
 int main() {
     net_init();
     test_bad_input();
     test_join_fails();
     test_group();
     test_damaged_chunk_on_holder();
+    test_chat_history();
     test_lost_chunks_and_rejoin();
     test_holder_leaves_during_share(0);
     test_holder_leaves_during_share(4);

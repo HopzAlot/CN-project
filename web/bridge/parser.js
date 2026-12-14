@@ -3,6 +3,7 @@
 
 const PROMPTS = /^(?:> )+/;
 const CHAT = /^(\S+?)( \(private\))?: (.*)$/;
+const HISTORY = /^\[history\] (\S+?): (.*)$/;
 const SELF = /^you: (\S+)\s+id (\d+)\s+(\S+):(\d+)$/;
 const PEER = /^(\S+)\s+id (\d+)\s+(\S+):(\d+)$/;
 const FILE = /^(\d+)\s+(.+?)\s+(\d+(?:\.\d)? (?:B|KB|MB))\s+(\d+)\/(\d+) chunks available$/;
@@ -32,6 +33,8 @@ export function parseLine(line, known) {
   let m;
   if (line === '' || line === '>') return null;
   if ((m = line.match(/^\* (.*)$/))) return { type: 'notice', text: m[1] };
+  // the sender of an earlier message may have left, so it need not be a known member
+  if ((m = line.match(HISTORY))) return { type: 'chat', from: m[1], private: false, text: m[2], history: true };
   if ((m = line.match(CHAT)) && known.has(m[1])) return { type: 'chat', from: m[1], private: !!m[2], text: m[3] };
   if ((m = line.match(SELF))) return { type: 'self', name: m[1], id: m[2], ip: m[3], port: +m[4] };
   if ((m = line.match(PEER))) return { type: 'peer', name: m[1], id: m[2], ip: m[3], port: +m[4] };

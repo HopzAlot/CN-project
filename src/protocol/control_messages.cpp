@@ -72,6 +72,20 @@ bool decode_chat(const uint8_t* p, size_t len, ChatMsg& m) {
     return m.text.size() <= CHAT_TEXT_MAX;
 }
 
+bool encode_chat_history(const ChatHistoryMsg& m, std::vector<uint8_t>& out) {
+    if (m.name.empty() || m.text.size() > CHAT_TEXT_MAX) return false;
+    ByteWriter w;
+    w.put_str(m.name);
+    w.put_str(m.text);
+    return append_if_fits(w, out);
+}
+
+bool decode_chat_history(const uint8_t* p, size_t len, ChatHistoryMsg& m) {
+    ByteReader r(p, len);
+    if (!r.get_str(m.name) || !r.get_str(m.text) || r.remaining() != 0) return false;
+    return !m.name.empty() && !m.text.empty() && m.text.size() <= CHAT_TEXT_MAX;
+}
+
 bool encode_have_map(const HaveMapMsg& m, std::vector<uint8_t>& out) {
     if (m.bitmap.empty()) return false;
     ByteWriter w;

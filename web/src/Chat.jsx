@@ -64,7 +64,7 @@ export default function Chat({ session, state, messages, to, onAgain }) {
           return (
             <div key={m.n} className="answer">
               <Avatar name={m.from} />
-              <div className="bubble theirs"><b style={{ color: hue(m.from) }}>{m.from}</b>{m.text}<time>{time(m.at)}</time></div>
+              <div className="bubble theirs"><b style={{ color: hue(m.from) }}>{m.from}</b>{m.text}<time>{m.history ? 'earlier' : time(m.at)}</time></div>
             </div>
           );
         })}

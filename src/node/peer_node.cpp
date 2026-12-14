@@ -33,6 +33,7 @@ PeerNode::~PeerNode() { crash(); }
 
 void PeerNode::set_on_chat(Chat::ShowFn fn) { on_chat_ = fn; }
 void PeerNode::set_on_notice(NoticeFn fn) { on_notice_ = fn; }
+void PeerNode::set_on_history(Chat::HistoryFn fn) { on_history_ = fn; }
 void PeerNode::set_loss_percent(int percent) {
     loss_ = percent;
     if (ch_) ch_->set_loss_percent(percent, 1);
@@ -82,6 +83,9 @@ bool PeerNode::build(uint32_t id, std::string& error) {
 
     if (loss_ > 0) ch_->set_loss_percent(loss_, 1);
     chat_->set_on_chat(on_chat_);
+    chat_->set_on_history(on_history_);
+    chat_->set_my_name(name_);
+    mem_->set_on_peer_joining([this](uint32_t peer) { chat_->peer_joining(peer); });
     mem_->set_on_copy_actions([this](const std::vector<CopyAction>& plan) {
         std::lock_guard<std::mutex> lock(mu_);
         for (const CopyAction& a : plan) jobs_.push_back(Job{a.to, a.file_id, a.index, MSG_CHUNK_STORE, {}});
@@ -135,6 +139,7 @@ bool PeerNode::join(const std::string& ip, int port, std::string& error) {
         if (!ch_ && !build(make_peer_id(), error)) return false;
         if (mem_->join(ip, port, JOIN_TIMEOUT_MS)) {
             joined_ms_ = now_ms();
+            chat_->request_history(ip, port);
             return true;
         }
         teardown(false);

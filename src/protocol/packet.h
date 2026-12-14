@@ -18,6 +18,8 @@ const uint8_t MSG_CHUNK_REQUEST = 0x0B;
 const uint8_t MSG_CHUNK_DATA = 0x0C;
 const uint8_t MSG_CHUNK_ERR = 0x0D;
 const uint8_t MSG_HAVE_MAP = 0x0E;
+const uint8_t MSG_CHAT_HISTORY_REQUEST = 0x0F;
+const uint8_t MSG_CHAT_HISTORY = 0x10;
 
 const uint8_t STREAM_CONTROL = 0;   // membership, chat, announcements, HAVE, HAVE_MAP
 const uint8_t STREAM_FILE = 1;      // only CHUNK_STORE, CHUNK_REQUEST, CHUNK_DATA, CHUNK_ERR

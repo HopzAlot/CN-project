@@ -56,6 +56,8 @@ Membership::Membership(ReliableChannel& channel, StorageManager& storage, PeerTa
 
 Membership::~Membership() { stop(); }
 
+void Membership::set_on_peer_joining(JoiningFn fn) { on_joining_ = fn; }
+
 void Membership::set_on_copy_actions(CopyFn fn) {
     std::lock_guard<std::mutex> lock(mu_);
     on_copy_ = fn;
@@ -202,6 +204,8 @@ void Membership::on_join(const Delivered& d) {
         std::lock_guard<std::mutex> lock(mu_);
         left_at_.erase(p.id);   // a JOIN is a deliberate comeback
     }
+    PeerEntry known;
+    if (on_joining_ && !table_.find(p.id, known)) on_joining_(p.id);
     bool is_new = false;
     if (!table_.add(p, is_new)) return;
     if (is_new) {
